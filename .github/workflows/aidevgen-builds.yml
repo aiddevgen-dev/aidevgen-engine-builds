@@ -1,0 +1,2608 @@
+# aidevgen engine: builds for more devices, made on GitHub's machines.
+#
+# What it does: takes the aidevgen engine source at one tag, compiles it for one device family per job on a
+# standard GitHub machine, runs a small self-check where that machine can run the result, and keeps the files
+# on the run's page for 7 days. It attaches nothing to a release and uses no secret.
+#
+# Every file made here has UNTESTED in its name. It was compiled, and at most started once on a GitHub machine
+# with a tiny model on the processor. No GitHub machine has a graphics card: card libraries are compiled and
+# listed, never run. Nothing here has run on the real device with a real model.
+#
+# Start it by hand: Actions -> "aidevgen builds" -> Run workflow.
+#   builds = all            every job
+#   builds = linux-arm64 macos-arm64     only those jobs (names separated by spaces)
+
+name: aidevgen builds
+run-name: ${{ inputs.source_ref }} / ${{ inputs.builds }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: 'Repository that holds the engine source'
+        required: true
+        default: 'aiddevgen-dev/aidevgen-engine'
+      source_ref:
+        description: 'Tag or commit to build'
+        required: true
+        default: 'v1.2.6'
+      version:
+        description: 'Version text compiled into the programs'
+        required: true
+        default: '1.2.6'
+      builds:
+        description: 'all, or job names separated by spaces'
+        required: true
+        default: 'all'
+      rocm_version:
+        description: 'AMD ROCm kit version for the two ROCm builds'
+        required: true
+        default: '10.0.0'
+      rocm_targets:
+        description: 'AMD card chips for the ROCm builds, separated by ; (gfx1100 = RX 7900 XTX / XT / GRE)'
+        required: true
+        default: 'gfx1100'
+
+permissions:
+  contents: read
+
+env:
+  # The options of the two release packages (Windows x64 and Linux x64). Every job adds its own.
+  COMMON: >-
+    -DCMAKE_BUILD_TYPE=Release
+    -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON
+    -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_LIBRESSL=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=ON
+    -DLLAMA_BUILD_NUMBER=12969 -DLLAMA_BUILD_COMMIT=74e7f44
+  ENGINE_TARGETS: llama-server llama-cli llama-bench llama-perplexity
+  # A tiny public model (1 MB) for the self-check.
+  TINY_MODEL_URL: https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
+  VERSION: ${{ inputs.version }}
+  # The version text goes in through CXXFLAGS so that a toolchain file's own compiler flags are kept.
+  CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }}
+
+jobs:
+
+
+  # ------------------------------------------------------------------ Linux on ARM processors
+  linux-arm64:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-arm64 ') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    env:
+      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
+      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential ninja-build gcc-14 g++-14
+
+      - name: Compile the engine
+        id: engine
+        run: |
+          cmake -B build -G Ninja $COMMON \
+            -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_OPENMP=ON -DGGML_CUDA=OFF -DGGML_VULKAN=OFF \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN'
+          cmake --build build --target $ENGINE_TARGETS -j $(nproc)
+
+      - name: Compile the launcher
+        id: launcher
+        continue-on-error: true
+        run: cmake --build build --target aidevgen-launcher -j $(nproc)
+
+      - name: Self-check on this machine (tiny model, processor)
+        id: check
+        run: |
+          lscpu | head -n 20
+          curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
+          cd build/bin
+          ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
+            || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
+          grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
+          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          echo "self-check passed"
+
+      - name: Launcher check on a copy (its output is kept out of the log)
+        id: launchercheck
+        if: ${{ steps.launcher.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          cp -R build/bin "$RUNNER_TEMP/try"
+          cd "$RUNNER_TEMP/try"
+          ./aidevgen --dothemath --json < /dev/null > "$RUNNER_TEMP/plan.log" 2>&1 \
+            || { echo "the launcher ended with an error"; exit 1; }
+          echo "launcher check passed"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -R licenses build/bin/licenses
+          tar -czf "aidevgen-${VERSION}-linux-arm64-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-linux-arm64.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-linux-arm64.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| linux-arm64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | launcher check: ${{ steps.launchercheck.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ Windows on ARM processors
+  # Compiled on an x64 Windows machine, then started on a real ARM Windows machine in the next job.
+  # The compiler flags of this target ask for an ARMv8.7 processor (Snapdragon X class).
+  windows-arm64:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' windows-arm64 ') }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 150
+    env:
+      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
+      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Tools
+        run: |
+          choco install ninja -y
+          choco install llvm --version=22.1.8 -y
+          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+
+      - name: Compile the engine
+        id: engine
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
+          if errorlevel 1 exit /b 1
+          cmake -S . -B build -G "Ninja Multi-Config" %COMMON% ^
+            -D CMAKE_TOOLCHAIN_FILE=cmake/arm64-windows-llvm.cmake ^
+            -DLLAMA_BUILD_BORINGSSL=ON ^
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=OFF ^
+            -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON -DGGML_CUDA=OFF -DGGML_VULKAN=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build --config Release --target %ENGINE_TARGETS%
+
+      - name: Compile the launcher
+        id: launcher
+        continue-on-error: true
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
+          if errorlevel 1 exit /b 1
+          cmake --build build --config Release --target aidevgen-launcher
+
+      - name: Add Microsoft's run-time files for ARM
+        id: runtime
+        continue-on-error: true
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
+          if errorlevel 1 exit /b 1
+          for /d %%D in ("%VCToolsRedistDir%arm64\Microsoft.VC*.CRT") do copy /y "%%D\*.dll" build\bin\Release\
+          dir build\bin\Release\vcruntime140.dll
+
+      - name: Pack
+        run: |
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt build\bin\Release\
+          Copy-Item LICENSE, NOTICE build\bin\Release\
+          Copy-Item licenses build\bin\Release\licenses -Recurse
+          Get-ChildItem build\bin\Release | Format-Table Name, Length -AutoSize
+          $zip = "aidevgen-${env:VERSION}-windows-arm64-UNTESTED.zip"
+          7z a -snl $zip .\build\bin\Release\*
+          if ($LASTEXITCODE -ne 0) { throw "packing failed" }
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-arm64.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-arm64
+          retention-days: 7
+          path: |
+            aidevgen-*.zip
+            SHA256-windows-arm64.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          "| windows-arm64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | run-time files: ${{ steps.runtime.outcome }} | self-check: in the job windows-arm64-check |" >> $env:GITHUB_STEP_SUMMARY
+
+  windows-arm64-check:
+    needs: windows-arm64
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    outputs:
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Fetch the build
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-arm64
+          path: pkg
+
+      - name: Self-check on a real ARM Windows machine (tiny model, processor)
+        id: check
+        run: |
+          $zip = (Get-ChildItem pkg\aidevgen-*.zip | Select-Object -First 1).FullName
+          Expand-Archive $zip -DestinationPath run
+          Get-CimInstance Win32_Processor | Format-List Name, NumberOfCores
+          Invoke-WebRequest $env:TINY_MODEL_URL -OutFile tiny.gguf
+          cmd /c ".\run\llama-bench.exe -m tiny.gguf -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > check.log 2>&1"
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content check.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 60
+            throw "self-check failed"
+          }
+          Get-Content check.log | Where-Object { $_ -match 'load_backend|aidevgenengine' }
+          if (-not (Select-String -Path check.log -SimpleMatch "release $env:VERSION" -Quiet)) { throw "the version text is not in the program" }
+          "self-check passed"
+
+      - name: Launcher check (its output is kept out of the log)
+        id: launchercheck
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          if (-not (Test-Path .\run\aidevgen.exe)) { throw "no launcher in this package" }
+          cmd /c ".\run\aidevgen.exe --dothemath --json < NUL > plan.log 2>&1"
+          if ($LASTEXITCODE -ne 0) { throw "the launcher ended with an error" }
+          "launcher check passed"
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          "| windows-arm64-check | self-check: ${{ steps.check.outcome }} | launcher check: ${{ steps.launchercheck.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
+
+  # ------------------------------------------------------------------ Mac with Apple processors
+  # Engine only: the launcher has no Mac code yet. Its step is here to show what is missing.
+  macos-arm64:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' macos-arm64 ') }}
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
+      # Version 1.2.6 asks a Linux-only question about free memory. The compiler is given a value that means "not known"; no file is changed.
+      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0 -D_SC_AVPHYS_PAGES=-1
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Compile the engine
+        id: engine
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.memsize hw.logicalcpu
+          cmake -B build $COMMON -DLLAMA_BUILD_BORINGSSL=ON \
+            -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=@loader_path'
+          cmake --build build --target $ENGINE_TARGETS -j $(sysctl -n hw.logicalcpu)
+
+      - name: Compile the launcher (it has no Mac code yet)
+        id: launcher
+        continue-on-error: true
+        run: cmake --build build --target aidevgen-launcher -j $(sysctl -n hw.logicalcpu)
+
+      - name: Self-check on this machine (tiny model, processor)
+        id: check
+        run: |
+          curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
+          cd build/bin
+          ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
+            || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
+          grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
+          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          echo "self-check passed"
+
+      - name: Metal on this machine's virtual graphics (information only, not a test of a real Mac)
+        id: metal
+        continue-on-error: true
+        run: |
+          cd build/bin
+          ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 99 > "$RUNNER_TEMP/metal.log" 2>&1 \
+            || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/metal.log" | tail -n 60; exit 1; }
+          echo "the Metal run ended without an error"
+
+      - name: Pack
+        run: |
+          rm -f build/bin/aidevgen
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -R licenses build/bin/licenses
+          tar -czf "aidevgen-${VERSION}-macos-arm64-ENGINE-ONLY-UNTESTED.tar.gz" -C build/bin .
+          shasum -a 256 aidevgen-*.tar.gz | tee SHA256-macos-arm64.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-macos-arm64.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| macos-arm64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | Metal on virtual graphics: ${{ steps.metal.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ Mac with Intel processors
+  # Engine only, processor only (no Metal). Needs a processor with AVX2, which every Intel Mac that can
+  # run macOS 13.3 has.
+  macos-x64:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' macos-x64 ') }}
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      # Version 1.2.6 asks a Linux-only question about free memory. The compiler is given a value that means "not known"; no file is changed.
+      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -D_SC_AVPHYS_PAGES=-1
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Compile the engine
+        id: engine
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.memsize hw.logicalcpu
+          cmake -B build $COMMON -DLLAMA_BUILD_BORINGSSL=ON \
+            -DGGML_NATIVE=OFF -DGGML_METAL=OFF \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=@loader_path'
+          cmake --build build --target $ENGINE_TARGETS -j $(sysctl -n hw.logicalcpu)
+
+      - name: Compile the launcher (it has no Mac code yet)
+        id: launcher
+        continue-on-error: true
+        run: cmake --build build --target aidevgen-launcher -j $(sysctl -n hw.logicalcpu)
+
+      - name: Self-check on this machine (tiny model, processor)
+        id: check
+        run: |
+          curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
+          cd build/bin
+          ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
+            || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
+          grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
+          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          echo "self-check passed"
+
+      - name: Pack
+        run: |
+          rm -f build/bin/aidevgen
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -R licenses build/bin/licenses
+          tar -czf "aidevgen-${VERSION}-macos-x64-ENGINE-ONLY-UNTESTED.tar.gz" -C build/bin .
+          shasum -a 256 aidevgen-*.tar.gz | tee SHA256-macos-x64.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-x64
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-macos-x64.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| macos-x64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ AMD cards with ROCm, Linux x64
+  # No AMD card on the build machine: the card library is compiled and listed, never run.
+  # Made on Ubuntu 24.04, so it needs a Linux of that age or newer, and the ROCm run-time files of
+  # the same version on the user's PC.
+  linux-x64-rocm:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-x64-rocm ') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      ROCM_VERSION: ${{ inputs.rocm_version }}
+      ROCM_TARGETS: ${{ inputs.rocm_targets }}
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Disk space before
+        run: df -h /
+
+      - name: Make room on the disk
+        uses: ggml-org/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+
+      - name: Tools
+        run: |
+          df -h /
+          sudo apt-get update
+          sudo apt-get install -y build-essential git cmake wget python3-venv
+
+      - name: AMD's ROCm kit
+        run: |
+          python3 -m venv "$RUNNER_TEMP/rocm"
+          source "$RUNNER_TEMP/rocm/bin/activate"
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel]==${ROCM_VERSION}"
+          ROCM_PATH=$(rocm-sdk path --root)
+          echo "ROCM_PATH=$ROCM_PATH"
+          echo "ROCM_PATH=$ROCM_PATH" >> "$GITHUB_ENV"
+          echo "HIP_PATH=$ROCM_PATH" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$(rocm-sdk path --cmake)" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$ROCM_PATH/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          rocm-sdk path --bin >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/rocm/bin" >> "$GITHUB_PATH"
+          df -h /
+
+      - name: Compile the engine with the AMD card library
+        id: engine
+        run: |
+          hipconfig --version
+          cmake -B build $COMMON \
+            -DCMAKE_HIP_COMPILER="$(hipconfig -l)/clang" \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_OPENMP=ON -DGGML_CUDA=OFF -DGGML_VULKAN=OFF \
+            -DGGML_HIP=ON -DHIP_PLATFORM=amd "-DGPU_TARGETS=${ROCM_TARGETS}" \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN'
+          cmake --build build --target $ENGINE_TARGETS ggml-hip -j $(nproc)
+
+      - name: Compile the launcher
+        id: launcher
+        run: cmake --build build --target aidevgen-launcher -j $(nproc)
+
+      - name: The card library was made (listed, never run)
+        id: check
+        run: |
+          cd build/bin
+          test -f libggml-hip.so
+          {
+            echo "Built with AMD ROCm ${ROCM_VERSION} for the card chips: ${ROCM_TARGETS}"
+            echo "The card library libggml-hip.so needs the ROCm run-time files of that version on your PC."
+            echo ""
+            echo "The launcher (aidevgen) of this version chooses NVIDIA (CUDA) and Vulkan cards only."
+            echo "It does not choose the AMD card through this library. To use the card, start llama-server yourself:"
+            echo "  ./llama-server --list-devices"
+            echo "  ./llama-server -m <model file> --device ROCm0 -ngl 99"
+            echo ""
+            echo "The card library asks for these libraries:"
+            ldd libggml-hip.so | awk '{print "  " $1}'
+          } | tee ROCM-NEEDS.txt
+
+      - name: Processor self-check (tiny model; no AMD card on this machine)
+        id: cpucheck
+        continue-on-error: true
+        run: |
+          curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
+          cd build/bin
+          ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
+            || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
+          grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
+          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          echo "self-check passed"
+
+      - name: Launcher check on a copy (its output is kept out of the log)
+        id: launchercheck
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          cp -R build/bin "$RUNNER_TEMP/try"
+          cd "$RUNNER_TEMP/try"
+          ./aidevgen --dothemath --json < /dev/null > "$RUNNER_TEMP/plan.log" 2>&1 \
+            || { echo "the launcher ended with an error"; exit 1; }
+          echo "launcher check passed"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -R licenses build/bin/licenses
+          tar -czf "aidevgen-${VERSION}-linux-x64-rocm-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-linux-x64-rocm.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-x64-rocm
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-linux-x64-rocm.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| linux-x64-rocm | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | card library made: ${{ steps.check.outcome }} | processor self-check: ${{ steps.cpucheck.outcome }} | launcher check: ${{ steps.launchercheck.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ AMD cards through ROCm, Windows x64 (card library only)
+  windows-x64-rocm:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' windows-x64-rocm ') }}
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      ROCM_VERSION: ${{ inputs.rocm_version }}
+      ROCM_TARGETS: ${{ inputs.rocm_targets }}
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Disk space before the kit
+        shell: bash
+        run: df -h
+
+      - name: Tools
+        run: choco install ninja -y
+
+      - name: AMD's ROCm kit
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -Path "C:\TheRock\build" -ItemType Directory -Force | Out-Null
+          python -m venv C:\TheRock\build\.venv
+          & C:\TheRock\build\.venv\Scripts\Activate.ps1
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel]==$env:ROCM_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw "ROCm kit install failed with exit code $LASTEXITCODE" }
+          rocm-sdk init
+          if ($LASTEXITCODE -ne 0) { throw "rocm-sdk init failed with exit code $LASTEXITCODE" }
+          $rocmPath = (rocm-sdk path --root)
+          if (-not $rocmPath) { throw "rocm-sdk path --root returned nothing" }
+          $rocmPath = $rocmPath.Trim()
+          $cmakePath = (rocm-sdk path --cmake).Trim()
+          $binPath = (rocm-sdk path --bin).Trim()
+          echo "HIP_PATH=$rocmPath" >> $env:GITHUB_ENV
+          echo "CMAKE_PREFIX_PATH=$cmakePath" >> $env:GITHUB_ENV
+          echo "HIP_DEVICE_LIB_PATH=$rocmPath\lib\llvm\amdgcn\bitcode" >> $env:GITHUB_ENV
+          echo "HIP_PLATFORM=amd" >> $env:GITHUB_ENV
+          echo "LLVM_PATH=$rocmPath\lib\llvm" >> $env:GITHUB_ENV
+          echo "$binPath" >> $env:GITHUB_PATH
+          echo "C:\TheRock\build\.venv\Scripts" >> $env:GITHUB_PATH
+
+      - name: Compile the AMD card library
+        id: engine
+        shell: cmd
+        run: |
+          cmake -S . -B build -G "Ninja Multi-Config" %COMMON% ^
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU=OFF -DGGML_HIP=ON ^
+            -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_OPENSSL=OFF ^
+            -DCMAKE_PREFIX_PATH="%HIP_PATH%" ^
+            -DCMAKE_C_COMPILER="%HIP_PATH%\lib\llvm\bin\clang.exe" ^
+            -DCMAKE_CXX_COMPILER="%HIP_PATH%\lib\llvm\bin\clang++.exe" ^
+            -DCMAKE_C_FLAGS="-Wno-error=incompatible-pointer-types" ^
+            -DCMAKE_HIP_COMPILER="%HIP_PATH%\lib\llvm\bin\clang.exe" ^
+            -DHIP_PATH="%HIP_PATH%" ^
+            -DAMDGPU_TARGETS="%ROCM_TARGETS%"
+          if errorlevel 1 exit /b 1
+          cmake --build build --config Release --parallel %NUMBER_OF_PROCESSORS% --target ggml-hip
+
+      - name: Card library was made (no AMD card here, it is not run)
+        id: check
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dll = "build\bin\Release\ggml-hip.dll"
+          if (-not (Test-Path $dll)) {
+            Get-ChildItem build\bin\Release -ErrorAction SilentlyContinue | Format-Table Name, Length -AutoSize
+            throw "ggml-hip.dll was not produced"
+          }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1).FullName
+          & $dumpbin /nologo /dependents $dll | Tee-Object -FilePath imports.txt
+
+      - name: Pack
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item build\bin\Release\ggml-hip.dll out
+          $binPath = (rocm-sdk path --bin).Trim()
+          foreach ($name in "amdhip64_7.dll", "rocm_kpack.dll", "amd_comgr.dll") {
+            $files = Get-ChildItem -Path $binPath -Filter $name -ErrorAction SilentlyContinue
+            if (-not $files) { throw "no $name in the kit" }
+            $files | Copy-Item -Destination out -Force
+          }
+          Copy-Item LICENSE out
+          @"
+          aidevgen engine $env:VERSION: card library for AMD cards (ROCm $env:ROCM_VERSION), Windows x64. UNTESTED.
+          Built for these card chips only: $env:ROCM_TARGETS
+
+          How to use: copy these files into the folder of the Windows x64 package of the same version.
+
+          Needed on the PC:
+          - the AMD graphics driver
+          - the ROCm $env:ROCM_VERSION run-time files (rocblas and hipblas), findable through PATH
+
+          aidevgen.exe chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a card through this
+          library. To use it, start llama-server yourself:
+            llama-server.exe --list-devices
+            llama-server.exe -m <model file> --device ROCm0 -ngl 99
+
+          Files that ggml-hip.dll asks for:
+          "@ | Set-Content out\NEEDS-ROCM.txt
+          Get-Content imports.txt | Add-Content out\NEEDS-ROCM.txt
+          $zip = "aidevgen-$env:VERSION-windows-x64-rocm-LIBRARY-ONLY-UNTESTED.zip"
+          7z a $zip .\out\*
+          if ($LASTEXITCODE -ne 0) { throw "packing failed" }
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-x64-rocm.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-rocm
+          retention-days: 7
+          path: |
+            aidevgen-*.zip
+            SHA256-windows-x64-rocm.txt
+
+      - name: Disk space after
+        if: ${{ always() }}
+        shell: bash
+        run: df -h
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          "| windows-x64-rocm | card library: ${{ steps.engine.outcome }} | launcher: not in this package | library listed: ${{ steps.check.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
+
+  # ------------------------------------------------------------------ NVIDIA cards on ARM Linux (full package)
+  linux-arm64-cuda:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-arm64-cuda ') }}
+    runs-on: ubuntu-24.04-arm
+    container: nvidia/cuda:13.5.0-devel-ubuntu24.04
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
+      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Let git read the source folder
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Tools
+        run: |
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build gcc-14 g++-14 curl
+
+      - name: Disk space before the build
+        run: df -h /
+
+      - name: Compile the engine and the NVIDIA card library
+        id: engine
+        run: |
+          cmake -B build -G Ninja $COMMON \
+            -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_OPENMP=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DGGML_VULKAN=OFF \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN'
+          cmake --build build --target $ENGINE_TARGETS ggml-cuda -j $(nproc)
+
+      - name: Compile the launcher
+        id: launcher
+        continue-on-error: true
+        run: cmake --build build --target aidevgen-launcher -j $(nproc)
+
+      - name: Card library was made (no NVIDIA card here, it is not run)
+        id: card
+        run: |
+          cd build/bin
+          test -f libggml-cuda.so
+          ldd libggml-cuda.so
+
+      - name: Add the CUDA run-time files
+        run: |
+          cp -L /usr/local/cuda/lib64/libcudart.so.13 build/bin/
+          cp -L /usr/local/cuda/lib64/libcublas.so.13 build/bin/
+          cp -L /usr/local/cuda/lib64/libcublasLt.so.13 build/bin/
+
+      - name: Self-check on this machine (tiny model, processor)
+        id: check
+        run: |
+          curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
+          cd build/bin
+          ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
+            || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
+          grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
+          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          echo "self-check passed"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -r licenses build/bin/licenses
+          cat > build/bin/NEEDS-CUDA.txt <<EOF
+          aidevgen engine ${VERSION} for Linux on ARM with an NVIDIA card. UNTESTED.
+          Built on Ubuntu 24.04 with CUDA 13.5. Older Linux systems may not start these programs.
+
+          Needed on the computer: an NVIDIA driver new enough for CUDA 13.5 (it provides libcuda.so.1).
+          The CUDA run-time files libcudart, libcublas and libcublasLt are in this package.
+
+          Files that the card library asks for:
+          EOF
+          objdump -p build/bin/libggml-cuda.so | grep NEEDED >> build/bin/NEEDS-CUDA.txt
+          tar -czf "aidevgen-${VERSION}-linux-arm64-cuda-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-linux-arm64-cuda.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64-cuda
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-linux-arm64-cuda.txt
+
+      - name: Disk space after
+        if: ${{ always() }}
+        run: df -h /
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| linux-arm64-cuda | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | card library listed: ${{ steps.card.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ Vulkan on ARM Linux (full package)
+  linux-arm64-vulkan:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-arm64-vulkan ') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    env:
+      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
+      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential ninja-build gcc-14 g++-14 libvulkan-dev
+
+      - name: Compile the engine and the Vulkan card library
+        id: engine
+        run: |
+          cmake -B build -G Ninja $COMMON \
+            -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_OPENMP=ON -DGGML_CUDA=OFF -DGGML_VULKAN=ON \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN'
+          cmake --build build --target $ENGINE_TARGETS ggml-vulkan -j $(nproc)
+
+      - name: Compile the launcher
+        id: launcher
+        continue-on-error: true
+        run: cmake --build build --target aidevgen-launcher -j $(nproc)
+
+      - name: Card library was made
+        id: card
+        run: |
+          cd build/bin
+          test -f libggml-vulkan.so
+          ldd libggml-vulkan.so
+
+      - name: Self-check on this machine (tiny model, processor)
+        id: check
+        run: |
+          curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
+          cd build/bin
+          ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
+            || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
+          grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
+          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          echo "self-check passed"
+
+      - name: Software graphics run, information only
+        id: software
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y mesa-vulkan-drivers
+          export GGML_VK_VISIBLE_DEVICES=0 GGML_VK_DISABLE_F16=1 GGML_VK_DISABLE_COOPMAT=1
+          BIN="$GITHUB_WORKSPACE/build/bin"
+          cd "$RUNNER_TEMP"
+          "$BIN/llama-server" --list-devices
+          curl -L --fail -o tiny.gguf "$TINY_MODEL_URL"
+          "$BIN/llama-bench" -m tiny.gguf -p 32 -n 32 -r 1 -t 2 -dev Vulkan0 -ngl 99 > software.log 2>&1 \
+            || { grep -v -E '^\||per second|t/s' software.log | tail -n 60; exit 1; }
+          rm -f tiny.gguf software.log
+          echo "software graphics run finished"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -r licenses build/bin/licenses
+          cat > build/bin/NEEDS-VULKAN.txt <<EOF
+          aidevgen engine ${VERSION} for Linux on ARM with Vulkan. UNTESTED.
+          Built on Ubuntu 24.04. Older Linux systems may not start these programs.
+
+          Needed on the computer: the Vulkan loader (libvulkan.so.1, on Ubuntu the package libvulkan1) and a
+          Vulkan driver for the graphics chip.
+
+          aidevgen uses a separate graphics card by itself. It does not use built-in (integrated) graphics.
+          To use built-in graphics, start llama-server yourself:
+            ./llama-server --list-devices
+            ./llama-server -m <model file> --device Vulkan0 -ngl 99
+
+          Files that the card library asks for:
+          EOF
+          objdump -p build/bin/libggml-vulkan.so | grep NEEDED >> build/bin/NEEDS-VULKAN.txt
+          tar -czf "aidevgen-${VERSION}-linux-arm64-vulkan-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-linux-arm64-vulkan.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64-vulkan
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-linux-arm64-vulkan.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| linux-arm64-vulkan | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | software graphics (information only): ${{ steps.software.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ Vulkan on Windows ARM, compiled on x64 (full package)
+  windows-arm64-vulkan:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' windows-arm64-vulkan ') }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 180
+    env:
+      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
+      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+      VULKAN_VERSION: 1.4.357.0
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Vulkan kit
+        run: |
+          curl.exe --fail -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install com.lunarg.vulkan.arm64
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+
+      - name: Tools
+        run: |
+          choco install ninja -y
+          choco install llvm --version=22.1.8 -y
+          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+
+      - name: Compile the engine
+        id: engine
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
+          if errorlevel 1 exit /b 1
+          cmake -S . -B build -G "Ninja Multi-Config" %COMMON% ^
+            -D CMAKE_TOOLCHAIN_FILE=cmake/arm64-windows-llvm.cmake ^
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=OFF ^
+            -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON -DGGML_CUDA=OFF -DGGML_VULKAN=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build --config Release --target %ENGINE_TARGETS%
+
+      - name: Compile the launcher
+        id: launcher
+        continue-on-error: true
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
+          cmake --build build --config Release --target aidevgen-launcher
+
+      # Its own build folder, without vcvarsall: a helper program of this build has to run on the x64 machine.
+      - name: Compile the Vulkan card library
+        id: card
+        shell: cmd
+        run: |
+          cmake -S . -B build-vulkan -G "Ninja Multi-Config" %COMMON% ^
+            -D CMAKE_TOOLCHAIN_FILE=cmake/arm64-windows-llvm.cmake ^
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU=OFF -DGGML_OPENMP=OFF ^
+            -DGGML_VULKAN=ON -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_OPENSSL=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build-vulkan --config Release --target ggml-vulkan
+
+      - name: Put the card library next to the engine
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dll = "build-vulkan\bin\Release\ggml-vulkan.dll"
+          if (-not (Test-Path $dll)) { throw "ggml-vulkan.dll was not produced" }
+          Copy-Item $dll build\bin\Release\
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1).FullName
+          & $dumpbin /nologo /dependents $dll | Tee-Object -FilePath imports.txt
+
+      - name: Add Microsoft's run-time files for ARM
+        id: runtime
+        continue-on-error: true
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
+          if errorlevel 1 exit /b 1
+          for /d %%D in ("%VCToolsRedistDir%arm64\Microsoft.VC*.CRT") do copy /y "%%D\*.dll" build\bin\Release\
+          dir build\bin\Release\vcruntime140.dll
+
+      - name: Pack
+        run: |
+          $ErrorActionPreference = "Stop"
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt build\bin\Release\
+          Copy-Item LICENSE, NOTICE build\bin\Release\
+          Copy-Item -Recurse licenses build\bin\Release\licenses
+          @"
+          aidevgen engine $env:VERSION for Windows on ARM with Vulkan. UNTESTED.
+
+          Needed on the PC:
+          - the graphics driver of the PC (it provides vulkan-1.dll)
+          - the Microsoft Visual C++ Redistributable for ARM64, if vcruntime140.dll is not in this folder
+
+          aidevgen.exe uses a separate graphics card by itself. It does not use built-in (integrated) graphics.
+          To use built-in graphics, start llama-server yourself:
+            llama-server.exe --list-devices
+            llama-server.exe -m <model file> --device Vulkan0 -ngl 99
+
+          Files that ggml-vulkan.dll asks for:
+          "@ | Set-Content build\bin\Release\NEEDS-VULKAN.txt
+          Get-Content imports.txt | Add-Content build\bin\Release\NEEDS-VULKAN.txt
+          $zip = "aidevgen-$env:VERSION-windows-arm64-vulkan-UNTESTED.zip"
+          7z a -snl $zip .\build\bin\Release\*
+          if ($LASTEXITCODE -ne 0) { throw "packing failed" }
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-arm64-vulkan.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-arm64-vulkan
+          retention-days: 7
+          path: |
+            aidevgen-*.zip
+            SHA256-windows-arm64-vulkan.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          "| windows-arm64-vulkan | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: see the check job | card library: ${{ steps.card.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
+
+  # ------------------------------------------------------------------ Processor check of the Windows ARM Vulkan package
+  windows-arm64-vulkan-check:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' windows-arm64-vulkan ') }}
+    needs: windows-arm64-vulkan
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    outputs:
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Fetch the build
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-arm64-vulkan
+          path: pkg
+
+      - name: Self-check on this machine (tiny model, processor)
+        id: check
+        run: |
+          $zip = (Get-ChildItem pkg\aidevgen-*.zip | Select-Object -First 1).FullName
+          Expand-Archive $zip -DestinationPath run
+          cd run
+          Invoke-WebRequest $env:TINY_MODEL_URL -OutFile tiny.gguf
+          cmd /c ".\llama-bench.exe -m tiny.gguf -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > check.log 2>&1"
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content check.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 60
+            throw "self-check failed"
+          }
+          Get-Content check.log | Where-Object { $_ -match 'load_backend|aidevgenengine' }
+          if (-not (Select-String -Path check.log -SimpleMatch "release $env:VERSION" -Quiet)) { throw "the version text is not in the program" }
+          Write-Host "self-check passed"
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          "| windows-arm64-vulkan-check | engine: compiled in the job above | launcher: not run here | self-check: ${{ steps.check.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
+
+  # ------------------------------------------------------------------ Intel cards through SYCL, Linux x64 (full package)
+  linux-x64-sycl:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-x64-sycl ') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      LEVEL_ZERO_VERSION: "1.34.0"
+      LEVEL_ZERO_UBUNTU_VERSION: "u24.04"
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Disk space before making room
+        run: df -h /
+
+      - name: Make room on the disk
+        uses: ggml-org/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          swap-storage: false
+
+      - name: Disk space after making room
+        run: df -h /
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build
+
+      - name: Intel's oneAPI kit
+        run: |
+          cd /tmp
+          wget -q https://registrationcenter-download.intel.com/akdlm/IRC_NAS/aef232d2-aac5-4cd6-bceb-911019bbb6a8/intel-deep-learning-essentials-2026.2.0.640_offline.sh -O intel-deep-learning-essentials_offline.sh
+          sudo bash intel-deep-learning-essentials_offline.sh -s -a --silent --eula accept
+          rm -f intel-deep-learning-essentials_offline.sh
+          wget -q https://registrationcenter-download.intel.com/akdlm/IRC_NAS/46452a4a-7b7f-49f2-be4c-602a900180bb/intel-onednn-2026.1.0.625_offline.sh -O intel-onednn_offline.sh
+          sudo bash intel-onednn_offline.sh -s -a --silent --eula accept
+          rm -f intel-onednn_offline.sh
+
+      - name: Level Zero files
+        run: |
+          cd /tmp
+          wget -q "https://github.com/oneapi-src/level-zero/releases/download/v${LEVEL_ZERO_VERSION}/libze1_${LEVEL_ZERO_VERSION}%2B${LEVEL_ZERO_UBUNTU_VERSION}_amd64.deb" -O libze1.deb
+          wget -q "https://github.com/oneapi-src/level-zero/releases/download/v${LEVEL_ZERO_VERSION}/libze-dev_${LEVEL_ZERO_VERSION}%2B${LEVEL_ZERO_UBUNTU_VERSION}_amd64.deb" -O libze-dev.deb
+          sudo apt-get install -y ./libze1.deb ./libze-dev.deb
+
+      - name: Compile the engine and the Intel card library
+        id: engine
+        run: |
+          source /opt/intel/oneapi/setvars.sh
+          cmake -B build -G Ninja $COMMON \
+            -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_OPENMP=ON -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_SYCL=ON -DGGML_SYCL_F16=OFF \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN'
+          cmake --build build --target $ENGINE_TARGETS ggml-sycl -j $(nproc)
+
+      # The launcher is built with gcc in its own folder, so that it starts without the Intel run-time.
+      - name: Compile the launcher
+        id: launcher
+        run: |
+          cmake -B build-launcher -G Ninja $COMMON \
+            -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+            -DGGML_NATIVE=OFF -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_OPENSSL=OFF
+          cmake --build build-launcher --target aidevgen-launcher -j $(nproc)
+          cp build-launcher/bin/aidevgen build/bin/
+
+      - name: Card library was made (no Intel card here, it is not run)
+        id: card
+        run: |
+          source /opt/intel/oneapi/setvars.sh
+          cd build/bin
+          test -f libggml-sycl.so
+          ldd libggml-sycl.so
+          if ldd libggml-sycl.so | grep "not found"; then echo "a library is missing"; exit 1; fi
+
+      - name: Self-check on this machine (tiny model, processor)
+        id: check
+        run: |
+          source /opt/intel/oneapi/setvars.sh
+          curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
+          cd build/bin
+          ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
+            || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
+          grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
+          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          echo "self-check passed"
+
+      - name: List of devices, information only
+        continue-on-error: true
+        run: |
+          source /opt/intel/oneapi/setvars.sh
+          build/bin/llama-server --list-devices
+
+      # This step does not load the oneAPI settings, so "not found" shows what the computer has to provide.
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -r licenses build/bin/licenses
+          cat > build/bin/NEEDS-SYCL.txt <<EOF
+          aidevgen engine ${VERSION} for Linux x64 with an Intel card (SYCL). UNTESTED.
+          Built on Ubuntu 24.04 with Intel oneAPI 2026.2 and oneDNN 2026.1. Older Linux systems may not start
+          these programs.
+
+          Needed on the computer:
+          - the Intel graphics compute run-time (the card driver for Level Zero)
+          - the Level Zero loader (libze1)
+          - the Intel oneAPI run-time: Deep Learning Essentials 2026.2 and oneDNN
+          Before starting a program from this folder, the processor part included, run:
+            source /opt/intel/oneapi/setvars.sh
+
+          aidevgen chooses NVIDIA (CUDA) and Vulkan cards only. To use the Intel card, start llama-server
+          yourself:
+            ./llama-server --list-devices
+            ./llama-server -m <model file> --device SYCL0 -ngl 99
+
+          Files that are not found before setvars.sh is run:
+          EOF
+          ( cd build/bin && ldd ./llama-server ./libggml-base.so ./libggml-sycl.so ./libggml-cpu-*.so ) | grep "not found" | awk '{print $1}' | sort -u >> build/bin/NEEDS-SYCL.txt || true
+          tar -czf "aidevgen-${VERSION}-linux-x64-sycl-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-linux-x64-sycl.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-x64-sycl
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-linux-x64-sycl.txt
+
+      - name: Disk space after
+        if: ${{ always() }}
+        run: df -h /
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| linux-x64-sycl | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | card library listed: ${{ steps.card.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ Intel cards through SYCL, Windows x64 (card library only)
+  windows-x64-sycl:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' windows-x64-sycl ') }}
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      WINDOWS_DLE_URL: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/b177a006-5cd9-4cb2-807f-8199cc73d53c/intel-deep-learning-essentials-2026.2.0.638_offline.exe
+      WINDOWS_ONEDNN_URL: https://registrationcenter-download.intel.com/akdlm/IRC_NAS/8f905666-c85c-43fb-9bd0-2618c7ecd33b/intel-onednn-2026.1.0.622_offline.exe
+      WINDOWS_DPCPP_MKL: intel.oneapi.win.cpp-dpcpp-common:intel.oneapi.win.mkl.devel:intel.oneapi.win.tbb.devel
+      WINDOWS_DNNL: intel.oneapi.win.dnnl
+      LEVEL_ZERO_SDK_URL: https://github.com/oneapi-src/level-zero/releases/download/v1.34.0/level-zero-win-sdk-1.34.0.zip
+      ONEAPI_ROOT: "C:/Program Files (x86)/Intel/oneAPI"
+      ONEAPI_INSTALLER_VERSION: "2026.2"
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Disk space before the kit
+        shell: bash
+        run: df -h
+
+      - name: Intel's oneAPI kit
+        shell: bash
+        run: |
+          scripts/install-oneapi.bat $WINDOWS_DLE_URL $WINDOWS_DPCPP_MKL
+          scripts/install-oneapi.bat $WINDOWS_ONEDNN_URL $WINDOWS_DNNL
+
+      - name: Level Zero files
+        run: |
+          Invoke-WebRequest -Uri "$env:LEVEL_ZERO_SDK_URL" -OutFile "level-zero-win-sdk.zip"
+          Expand-Archive -Path "level-zero-win-sdk.zip" -DestinationPath "C:/level-zero-sdk" -Force
+          "LEVEL_ZERO_V1_SDK_PATH=C:/level-zero-sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Compile the Intel card library
+        id: engine
+        shell: cmd
+        run: |
+          call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat" intel64 --force
+          cmake -G "Ninja" -S . -B build %COMMON% ^
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=icx ^
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU=OFF -DGGML_SYCL=ON ^
+            -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_OPENSSL=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build --target ggml-sycl -j %NUMBER_OF_PROCESSORS%
+
+      - name: Card library was made (no Intel card here, it is not run)
+        id: check
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dll = "build\bin\ggml-sycl.dll"
+          if (-not (Test-Path $dll)) { throw "ggml-sycl.dll was not produced" }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1).FullName
+          & $dumpbin /nologo /dependents $dll | Tee-Object -FilePath imports.txt
+
+      - name: Pack
+        shell: bash
+        run: |
+          mkdir -p out
+          cp build/bin/ggml-sycl.dll out/
+
+          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_sycl_blas.6.dll" out/
+          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_core.3.dll" out/
+          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_def.3.dll" out/
+          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_avx2.3.dll" out/
+          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_tbb_thread.3.dll" out/
+          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_intel_thread.3.dll" out/
+          cp "$ONEAPI_ROOT/mkl/latest/bin/libimalloc.dll" out/
+
+          cp "$ONEAPI_ROOT/compiler/latest/bin/ur_adapter_level_zero.dll" out/
+          cp "$ONEAPI_ROOT/compiler/latest/bin/ur_adapter_level_zero_v2.dll" out/
+          cp "$ONEAPI_ROOT/compiler/latest/bin/ur_loader_shared.dll" out/
+          cp "$ONEAPI_ROOT/compiler/latest/bin/ur_win_proxy_loader.dll" out/
+          ZE_LOADER_DLL=$(find "$ONEAPI_ROOT" "$LEVEL_ZERO_V1_SDK_PATH" -iname ze_loader.dll -print -quit 2>/dev/null || true)
+          if [ -n "$ZE_LOADER_DLL" ]; then
+            cp "$ZE_LOADER_DLL" out/
+          else
+            echo "no Level Zero loader found in the kit; the graphics driver has to provide it"
+          fi
+
+          cp "$ONEAPI_ROOT/compiler/latest/bin/sycl9.dll" out/
+          cp "$ONEAPI_ROOT/compiler/latest/bin/svml_dispmd.dll" out/
+          cp "$ONEAPI_ROOT/compiler/latest/bin/libmmd.dll" out/
+          cp "$ONEAPI_ROOT/compiler/latest/bin/libiomp5md.dll" out/
+          cp "$ONEAPI_ROOT/compiler/latest/bin/sycl-ls.exe" out/
+
+          cp "$ONEAPI_ROOT/dnnl/latest/bin/dnnl.dll" out/
+          cp "$ONEAPI_ROOT/tbb/latest/bin/tbb12.dll" out/
+
+          cp "$ONEAPI_ROOT/tcm/latest/bin/tcm.dll" out/
+          cp "$ONEAPI_ROOT/tcm/latest/bin/libhwloc-15.dll" out/
+          cp "$ONEAPI_ROOT/umf/latest/bin/umf.dll" out/
+
+          cp LICENSE out/
+          cat > out/NEEDS-SYCL.txt <<EOF
+          aidevgen engine ${VERSION}: card library for Intel cards (SYCL), Windows x64. UNTESTED.
+
+          How to use: copy these files into the folder of the Windows x64 package of the same version.
+
+          Needed on the PC: the Intel graphics driver. The oneAPI run-time files are in this zip.
+
+          aidevgen.exe chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a card through this
+          library. To use it, start llama-server yourself:
+            llama-server.exe --list-devices
+            llama-server.exe -m <model file> --device SYCL0 -ngl 99
+
+          Files that ggml-sycl.dll asks for:
+          EOF
+          cat imports.txt >> out/NEEDS-SYCL.txt
+          zip="aidevgen-${VERSION}-windows-x64-sycl-LIBRARY-ONLY-UNTESTED.zip"
+          7z a "$zip" ./out/*
+          sha256sum "$zip" | tee SHA256-windows-x64-sycl.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-sycl
+          retention-days: 7
+          path: |
+            aidevgen-*.zip
+            SHA256-windows-x64-sycl.txt
+
+      - name: Disk space after
+        if: ${{ always() }}
+        shell: bash
+        run: df -h
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          "| windows-x64-sycl | card library: ${{ steps.engine.outcome }} | launcher: not in this package | library listed: ${{ steps.check.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
+
+  # ------------------------------------------------------------------ OpenVINO, Linux x64 (full package)
+  linux-x64-openvino:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-x64-openvino ') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      OPENVINO_VERSION_MAJOR: "2026.5.1"
+      OPENVINO_VERSION_FULL: "2026.5.1.23908.ab249a03430"
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Disk space before making room
+        run: df -h /
+
+      - name: Make room on the disk
+        uses: ggml-org/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          swap-storage: false
+
+      - name: Disk space after making room
+        run: df -h /
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build libtbb12 ocl-icd-opencl-dev opencl-headers opencl-clhpp-headers intel-opencl-icd
+
+      - name: Intel's OpenVINO kit
+        run: |
+          mkdir -p openvino_toolkit
+          curl --no-progress-meter --fail -L "https://storage.openvinotoolkit.org/repositories/openvino/packages/${OPENVINO_VERSION_MAJOR}/linux/openvino_toolkit_ubuntu24_${OPENVINO_VERSION_FULL}_x86_64.tgz" | tar -zx --strip-components=1 -C openvino_toolkit
+          cd openvino_toolkit
+          chmod +x ./install_dependencies/install_openvino_dependencies.sh
+          echo "Y" | sudo -E ./install_dependencies/install_openvino_dependencies.sh
+
+      - name: Compile the engine and the OpenVINO library
+        id: engine
+        run: |
+          source ./openvino_toolkit/setupvars.sh
+          cmake -B build -G Ninja $COMMON \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_OPENMP=ON -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_OPENVINO=ON \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN'
+          cmake --build build --target $ENGINE_TARGETS ggml-openvino -j $(nproc)
+
+      - name: Compile the launcher
+        id: launcher
+        run: |
+          source ./openvino_toolkit/setupvars.sh
+          cmake --build build --target aidevgen-launcher -j $(nproc)
+
+      - name: Add the OpenVINO run-time files
+        run: |
+          OPENVINO_ROOT=./openvino_toolkit
+          ov_lib="$OPENVINO_ROOT/runtime/lib/intel64"
+          cp -P "$ov_lib"/libopenvino.so* \
+                "$ov_lib"/libopenvino_c.so* \
+                "$ov_lib"/libopenvino_*_plugin.so \
+                "$ov_lib"/libopenvino_intel_npu_compiler*.so \
+                "$OPENVINO_ROOT"/runtime/3rdparty/tbb/lib/*.so* \
+                build/bin/
+          cp -P /usr/lib/x86_64-linux-gnu/libOpenCL.so.1* build/bin/ 2>/dev/null || true
+          cp "$ov_lib"/cache.json build/bin/ 2>/dev/null || true
+          cp -r "$OPENVINO_ROOT"/docs/licensing build/bin/openvino-licensing
+
+      - name: OpenVINO library was made
+        id: card
+        run: |
+          cd build/bin
+          test -f libggml-openvino.so
+          ldd libggml-openvino.so
+          if ldd libggml-openvino.so | grep "not found"; then echo "a library is missing"; exit 1; fi
+
+      - name: Self-check on this machine (tiny model, processor)
+        id: check
+        run: |
+          curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
+          cd build/bin
+          ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
+            || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
+          grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
+          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          echo "self-check passed"
+
+      - name: OpenVINO on this processor, information only
+        id: openvino
+        continue-on-error: true
+        env:
+          GGML_OPENVINO_DEVICE: CPU
+          OV_CPU_MAX_ISA: AVX512_CORE_VNNI
+          ONEDNN_MAX_CPU_ISA: AVX512_CORE_VNNI
+        run: |
+          BIN="$GITHUB_WORKSPACE/build/bin"
+          cd "$RUNNER_TEMP"
+          "$BIN/llama-server" --list-devices
+          curl -L --fail -o tiny.gguf "$TINY_MODEL_URL"
+          "$BIN/llama-bench" -m tiny.gguf -p 32 -n 32 -r 1 -t 2 -ngl 99 > openvino.log 2>&1 \
+            || { grep -v -E '^\||per second|t/s' openvino.log | tail -n 60; exit 1; }
+          rm -f tiny.gguf openvino.log
+          echo "OpenVINO run finished"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -r licenses build/bin/licenses
+          cat > build/bin/NEEDS-OPENVINO.txt <<EOF
+          aidevgen engine ${VERSION} for Linux x64 with OpenVINO ${OPENVINO_VERSION_MAJOR}. UNTESTED.
+          Built on Ubuntu 24.04. Older Linux systems may not start these programs.
+
+          The OpenVINO and TBB run-time files are in this package.
+          For an Intel card or NPU the computer also needs the Intel card or NPU driver.
+
+          aidevgen chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a device through OpenVINO.
+          A llama-server you start yourself puts the model on OpenVINO's processor device unless
+          GGML_OPENVINO_DEVICE says otherwise. For an Intel card:
+            GGML_OPENVINO_DEVICE=GPU ./llama-server -m <model file> -ngl 99
+          EOF
+          tar -czf "aidevgen-${VERSION}-linux-x64-openvino-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-linux-x64-openvino.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-x64-openvino
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-linux-x64-openvino.txt
+
+      - name: Disk space after
+        if: ${{ always() }}
+        run: df -h /
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| linux-x64-openvino | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | library listed: ${{ steps.card.outcome }} | OpenVINO run (information only): ${{ steps.openvino.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ OpenVINO, Windows x64 (library only)
+  windows-x64-openvino:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' windows-x64-openvino ') }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      OPENVINO_VERSION_MAJOR: "2026.5.1"
+      OPENVINO_VERSION_FULL: "2026.5.1.23908.ab249a03430"
+      VCPKG_TAG: "2026.07.29"
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Disk space before the kit
+        shell: bash
+        run: df -h
+
+      - name: Intel's OpenVINO kit
+        run: |
+          $url = "https://storage.openvinotoolkit.org/repositories/openvino/packages/$env:OPENVINO_VERSION_MAJOR/windows/openvino_toolkit_windows_$($env:OPENVINO_VERSION_FULL)_x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile openvino.zip
+          Expand-Archive -Path openvino.zip -DestinationPath openvino_toolkit -Force
+          Remove-Item openvino.zip
+
+      - name: OpenCL files
+        run: |
+          git clone --depth 1 --branch $env:VCPKG_TAG https://github.com/microsoft/vcpkg "$env:RUNNER_TEMP\vcpkg"
+          if ($LASTEXITCODE -ne 0) { throw "could not get vcpkg" }
+          & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat"
+          & "$env:RUNNER_TEMP\vcpkg\vcpkg.exe" install opencl --vcpkg-root "$env:RUNNER_TEMP\vcpkg"
+          if ($LASTEXITCODE -ne 0) { throw "OpenCL install failed" }
+
+      - name: Compile the OpenVINO library
+        id: engine
+        shell: cmd
+        run: |
+          for /d %%i in (openvino_toolkit\*) do set OPENVINO_ROOT=%%i
+          if not exist "%OPENVINO_ROOT%\runtime\cmake\OpenVINOConfig.cmake" exit /b 1
+          call "%OPENVINO_ROOT%\setupvars.bat"
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 %COMMON% ^
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU=OFF -DGGML_OPENVINO=ON ^
+            -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_OPENSSL=OFF ^
+            -DCMAKE_TOOLCHAIN_FILE="%RUNNER_TEMP%\vcpkg\scripts\buildsystems\vcpkg.cmake"
+          if errorlevel 1 exit /b 1
+          cmake --build build --config Release --target ggml-openvino -- /m
+
+      - name: Library was made (no Intel card here, it is not run)
+        id: check
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dll = "build\bin\Release\ggml-openvino.dll"
+          if (-not (Test-Path $dll)) { throw "ggml-openvino.dll was not produced" }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1).FullName
+          & $dumpbin /nologo /dependents $dll | Tee-Object -FilePath imports.txt
+
+      - name: Pack
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ov = (Get-ChildItem -Directory openvino_toolkit | Select-Object -First 1).FullName
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item build\bin\Release\ggml-openvino.dll out
+          Copy-Item (Join-Path $ov 'runtime\bin\intel64\Release\*.dll') out
+          Copy-Item (Join-Path $ov 'runtime\bin\intel64\Release\cache.json') out
+          Copy-Item (Join-Path $ov 'runtime\3rdparty\tbb\bin\tbb*.dll') out
+          if (Test-Path build\bin\Release\OpenCL.dll) { Copy-Item build\bin\Release\OpenCL.dll out }
+          New-Item -ItemType Directory -Force out\openvino-licensing | Out-Null
+          Copy-Item (Join-Path $ov 'docs\licensing\*') out\openvino-licensing -Recurse -Force
+          Copy-Item LICENSE out
+          @"
+          aidevgen engine $env:VERSION: OpenVINO $env:OPENVINO_VERSION_MAJOR library, Windows x64. UNTESTED.
+
+          How to use: copy these files into the folder of the Windows x64 package of the same version.
+
+          The OpenVINO and TBB run-time files are in this zip.
+          For an Intel card or NPU the PC also needs the Intel graphics or NPU driver.
+
+          aidevgen.exe chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a device through OpenVINO.
+          For a llama-server you start yourself, OpenVINO uses the processor device unless
+          GGML_OPENVINO_DEVICE says otherwise. List the devices, then name the OpenVINO one that says (selected):
+            set GGML_OPENVINO_DEVICE=GPU
+            llama-server.exe --list-devices
+            llama-server.exe -m <model file> --device OPENVINO<number> -ngl 99
+
+          Files that ggml-openvino.dll asks for:
+          "@ | Set-Content out\NEEDS-OPENVINO.txt
+          Get-Content imports.txt | Add-Content out\NEEDS-OPENVINO.txt
+          $zip = "aidevgen-$env:VERSION-windows-x64-openvino-LIBRARY-ONLY-UNTESTED.zip"
+          7z a $zip .\out\*
+          if ($LASTEXITCODE -ne 0) { throw "packing failed" }
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-x64-openvino.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-openvino
+          retention-days: 7
+          path: |
+            aidevgen-*.zip
+            SHA256-windows-x64-openvino.txt
+
+      - name: Disk space after
+        if: ${{ always() }}
+        shell: bash
+        run: df -h
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          "| windows-x64-openvino | OpenVINO library: ${{ steps.engine.outcome }} | launcher: not in this package | library listed: ${{ steps.check.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
+
+  # ------------------------------------------------------------------ Android ARM64, processor only
+  # Cross-compiled with the Android NDK: compiled and looked at, never run here.
+  android-arm64:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' android-arm64 ') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      NDK_VERSION: "29.0.14206865"
+      # One processor function has no ARM name in this source. The compiler is given the name; no file is changed.
+      ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Make room on the disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Java
+        uses: actions/setup-java@v5
+        with:
+          java-version: 17
+          distribution: temurin
+
+      - name: Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          log-accepted-android-sdk-licenses: false
+
+      - name: Android NDK
+        run: |
+          sdkmanager "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          df -h /
+
+      - name: Compile the engine
+        id: engine
+        run: |
+          # the Android toolchain file ignores CXXFLAGS, so the compiler settings go in through this file
+          echo "add_compile_definitions(AIDEVGEN_VERSION_RAW=${VERSION} ${ARM_NAME})" > "$RUNNER_TEMP/extra.cmake"
+          cmake -B build $COMMON \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/extra.cmake" \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_OPENMP=OFF \
+            -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_BUILD_BORINGSSL=ON \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN'
+          cmake --build build --target $ENGINE_TARGETS -j $(nproc)
+          df -h /
+
+      - name: Are the files there, and for ARM64
+        id: check
+        run: |
+          cd build/bin
+          ls -l
+          ls libggml-cpu-android_*.so
+          for f in $ENGINE_TARGETS *.so; do
+            kind=$(file -bL "$f")
+            case "$kind" in
+              *"ARM aarch64"*) ;;
+              *) echo "missing or wrong processor: $f: $kind"; exit 1 ;;
+            esac
+          done
+          echo "files are there and are for ARM64"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -R licenses build/bin/licenses
+          tar -czf "aidevgen-${VERSION}-android-arm64-ENGINE-ONLY-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-android-arm64.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-arm64
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-android-arm64.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| android-arm64 | engine: ${{ steps.engine.outcome }} | launcher: none for Android | files for ARM64: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ Android ARM64 with OpenCL (Snapdragon graphics)
+  # Cross-compiled inside the Snapdragon toolchain image: compiled and looked at, never run here.
+  android-arm64-opencl:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' android-arm64-opencl ') }}
+    runs-on: ubuntu-24.04
+    container: 'ghcr.io/snapdragon-toolchain/arm64-android:v0.8@sha256:e39e5e9c0957550a92c0de756b7556d81196c7c7f7328ed80de252bfb4878adf'
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      # One processor function has no ARM name in this source. The compiler is given the name; no file is changed.
+      ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Tools
+        run: |
+          df -h /
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          command -v file > /dev/null || { apt-get update && apt-get install -y file; }
+
+      - name: Compile the engine with the OpenCL library
+        id: engine
+        run: |
+          cp docs/backend/snapdragon/CMakeUserPresets.json .
+          # the preset sets its own compiler flags, so the extra settings go in through this file
+          echo "add_compile_definitions(AIDEVGEN_VERSION_RAW=${VERSION} ${ARM_NAME})" > "$RUNNER_TEMP/extra.cmake"
+          cmake --preset arm64-android-snapdragon-release -B build $COMMON \
+            -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/extra.cmake" \
+            -DGGML_NATIVE=OFF -DGGML_HEXAGON=OFF -DGGML_OPENCL=ON -DGGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=OFF \
+            -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_BUILD_BORINGSSL=ON \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN;$ORIGIN/../lib'
+          cmake --build build --target $ENGINE_TARGETS -j $(nproc)
+          df -h /
+
+      - name: Are the files and the OpenCL library there, and for ARM64
+        id: check
+        run: |
+          cd build/bin
+          ls -l
+          test -f libggml-opencl.so
+          for f in $ENGINE_TARGETS *.so; do
+            kind=$(file -bL "$f")
+            case "$kind" in
+              *"ARM aarch64"*) ;;
+              *) echo "missing or wrong processor: $f: $kind"; exit 1 ;;
+            esac
+          done
+          echo "files are there and are for ARM64"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -R licenses build/bin/licenses
+          tar -czf "aidevgen-${VERSION}-android-arm64-opencl-ENGINE-ONLY-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-android-arm64-opencl.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-arm64-opencl
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-android-arm64-opencl.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| android-arm64-opencl | engine: ${{ steps.engine.outcome }} | launcher: none for Android | files for ARM64: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ Linux on ARM with OpenCL (Snapdragon graphics)
+  # Cross-compiled on x64 inside the Snapdragon toolchain image: compiled and looked at, never run here.
+  linux-arm64-opencl:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-arm64-opencl ') }}
+    runs-on: ubuntu-24.04
+    container: 'ghcr.io/snapdragon-toolchain/arm64-linux:v0.8@sha256:1cd251b4a1b1b62bafd52857b948daf3d41064934adbd01ab9fa6f0760d69456'
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      # One processor function has no ARM name in this source. The compiler is given the name; no file is changed.
+      ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Tools
+        run: |
+          df -h /
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          command -v file > /dev/null || { apt-get update && apt-get install -y file; }
+
+      - name: Compile the engine with the OpenCL library
+        id: engine
+        run: |
+          cp docs/backend/snapdragon/CMakeUserPresets.json .
+          # the preset sets its own compiler flags, so the extra settings go in through this file
+          echo "add_compile_definitions(AIDEVGEN_VERSION_RAW=${VERSION} ${ARM_NAME})" > "$RUNNER_TEMP/extra.cmake"
+          cmake --preset arm64-linux-snapdragon-release -B build $COMMON \
+            -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/extra.cmake" \
+            -DGGML_NATIVE=OFF -DGGML_HEXAGON=OFF -DGGML_OPENCL=ON \
+            -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_BUILD_BORINGSSL=ON \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN;$ORIGIN/../lib'
+          cmake --build build --target $ENGINE_TARGETS -j $(nproc)
+          df -h /
+
+      - name: Compile the launcher
+        id: launcher
+        continue-on-error: true
+        run: cmake --build build --target aidevgen-launcher -j $(nproc)
+
+      - name: Are the files and the OpenCL library there, and for ARM64
+        id: check
+        run: |
+          cd build/bin
+          ls -l
+          test -f libggml-opencl.so
+          for f in $ENGINE_TARGETS *.so; do
+            kind=$(file -bL "$f")
+            case "$kind" in
+              *"ARM aarch64"*) ;;
+              *) echo "missing or wrong processor: $f: $kind"; exit 1 ;;
+            esac
+          done
+          echo "files are there and are for ARM64"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -R licenses build/bin/licenses
+          tar -czf "aidevgen-${VERSION}-linux-arm64-opencl-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-linux-arm64-opencl.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64-opencl
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-linux-arm64-opencl.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| linux-arm64-opencl | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | files for ARM64: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ Windows on ARM with OpenCL (Snapdragon graphics)
+  # Cross-compiled on an x64 Windows machine: compiled and looked at, never run here.
+  windows-arm64-opencl:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' windows-arm64-opencl ') }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 150
+    env:
+      OPENCL_TAG: v2026.05.29
+      # One processor function has no ARM name in this source. The compiler is given the name; no file is changed.
+      ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Tools
+        run: |
+          choco install ninja -y
+          choco install llvm --version=22.1.8 -y
+          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+          $temp = $env:RUNNER_TEMP -replace '\\', '/'
+          "add_compile_definitions(AIDEVGEN_VERSION_RAW=$env:VERSION $env:ARM_NAME)" | Set-Content "$temp/extra.cmake"
+          echo "EXTRA_CMAKE=$temp/extra.cmake" >> $env:GITHUB_ENV
+          echo "OPENCL_PREFIX=$temp/opencl-arm64" >> $env:GITHUB_ENV
+
+      - name: OpenCL headers and loader for ARM64
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $headers = "$env:RUNNER_TEMP\OpenCL-Headers"
+          $loader = "$env:RUNNER_TEMP\OpenCL-ICD-Loader"
+          git clone --depth 1 --branch $env:OPENCL_TAG https://github.com/KhronosGroup/OpenCL-Headers $headers
+          cmake -S $headers -B "$headers\build" -DBUILD_TESTING=OFF -DOPENCL_HEADERS_BUILD_TESTING=OFF -DOPENCL_HEADERS_BUILD_CXX_TESTS=OFF "-DCMAKE_INSTALL_PREFIX=$env:OPENCL_PREFIX"
+          cmake --build "$headers\build" --target install --config Release
+          git clone --depth 1 --branch $env:OPENCL_TAG https://github.com/KhronosGroup/OpenCL-ICD-Loader $loader
+          cmake -S $loader -B "$loader\build" -A arm64 -DBUILD_TESTING=OFF "-DCMAKE_PREFIX_PATH=$env:OPENCL_PREFIX" "-DCMAKE_INSTALL_PREFIX=$env:OPENCL_PREFIX"
+          cmake --build "$loader\build" --target install --config Release
+
+      - name: Compile the engine with the OpenCL library
+        id: engine
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
+          if errorlevel 1 exit /b 1
+          cmake -S . -B build -G "Ninja Multi-Config" %COMMON% ^
+            -D CMAKE_TOOLCHAIN_FILE=cmake/arm64-windows-llvm.cmake ^
+            -DCMAKE_PROJECT_INCLUDE=%EXTRA_CMAKE% -DCMAKE_PREFIX_PATH=%OPENCL_PREFIX% ^
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=OFF ^
+            -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON -DGGML_CUDA=OFF -DGGML_VULKAN=OFF ^
+            -DGGML_OPENCL=ON -DGGML_OPENCL_USE_ADRENO_KERNELS=ON -DGGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=OFF ^
+            -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_BUILD_BORINGSSL=ON
+          if errorlevel 1 exit /b 1
+          cmake --build build --config Release --target %ENGINE_TARGETS%
+
+      - name: Compile the launcher
+        id: launcher
+        continue-on-error: true
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
+          if errorlevel 1 exit /b 1
+          cmake --build build --config Release --target aidevgen-launcher
+
+      - name: Are the files and the OpenCL library there, and for ARM64
+        id: check
+        run: |
+          Get-ChildItem build\bin\Release | Format-Table Name, Length -AutoSize
+          $names = 'llama-server.exe', 'llama-cli.exe', 'llama-bench.exe', 'llama-perplexity.exe', 'ggml-cpu.dll', 'ggml-opencl.dll'
+          foreach ($name in $names) {
+            $path = "build\bin\Release\$name"
+            if (-not (Test-Path $path)) { throw "missing: $name" }
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path $path).Path)
+            $header = [BitConverter]::ToInt32($bytes, 0x3C)
+            if ([BitConverter]::ToUInt16($bytes, $header + 4) -ne 0xAA64) { throw "not an ARM64 file: $name" }
+          }
+          "files are there and are for ARM64"
+
+      - name: Add Microsoft's run-time files for ARM
+        id: runtime
+        continue-on-error: true
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
+          if errorlevel 1 exit /b 1
+          for /d %%D in ("%VCToolsRedistDir%arm64\Microsoft.VC*.CRT") do copy /y "%%D\*.dll" build\bin\Release\
+          dir build\bin\Release\vcruntime140.dll
+
+      - name: Pack
+        run: |
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt build\bin\Release\
+          Copy-Item LICENSE, NOTICE build\bin\Release\
+          Copy-Item -Recurse licenses build\bin\Release\licenses
+          $zip = "aidevgen-$env:VERSION-windows-arm64-opencl-UNTESTED.zip"
+          7z a -snl $zip .\build\bin\Release\*
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Tee-Object SHA256-windows-arm64-opencl.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-arm64-opencl
+          retention-days: 7
+          path: |
+            aidevgen-*.zip
+            SHA256-windows-arm64-opencl.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          "| windows-arm64-opencl | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | files for ARM64: ${{ steps.check.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
+
+  # ------------------------------------------------------------------ IBM s390x (cross-compiled)
+  # Compiled and looked at, never run here. The processor libraries start at IBM z15.
+  # Built without HTTPS: the programs cannot download a model by themselves.
+  linux-s390x:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-s390x ') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-14-s390x-linux-gnu g++-14-s390x-linux-gnu
+
+      - name: Compile the engine
+        id: engine
+        run: |
+          cmake -B build -G Ninja $COMMON \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
+            -DCMAKE_C_COMPILER=s390x-linux-gnu-gcc-14 -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++-14 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_FIND_ROOT_PATH=/usr/s390x-linux-gnu -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_OPENMP=ON -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_OPENSSL=OFF \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN'
+          cmake --build build --target $ENGINE_TARGETS -j $(nproc)
+
+      - name: Compile the launcher
+        id: launcher
+        continue-on-error: true
+        run: cmake --build build --target aidevgen-launcher -j $(nproc)
+
+      - name: Are the files there, and for s390x
+        id: check
+        run: |
+          cd build/bin
+          ls -l
+          ls libggml-cpu*.so
+          for f in $ENGINE_TARGETS *.so; do
+            kind=$(file -bL "$f")
+            case "$kind" in
+              *"IBM S/390"*) ;;
+              *) echo "missing or wrong processor: $f: $kind"; exit 1 ;;
+            esac
+          done
+          echo "files are there and are for s390x"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -R licenses build/bin/licenses
+          tar -czf "aidevgen-${VERSION}-linux-s390x-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-linux-s390x.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-s390x
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-linux-s390x.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| linux-s390x | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | files for s390x: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ PowerPC 64 little-endian (cross-compiled)
+  # Compiled and looked at here; the only run is an emulator try, for information.
+  linux-ppc64le:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-ppc64le ') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-14-powerpc64le-linux-gnu g++-14-powerpc64le-linux-gnu
+
+      - name: Compile the engine
+        id: engine
+        run: |
+          cmake -B build -G Ninja $COMMON \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=ppc64le \
+            -DCMAKE_C_COMPILER=powerpc64le-linux-gnu-gcc-14 -DCMAKE_CXX_COMPILER=powerpc64le-linux-gnu-g++-14 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_FIND_ROOT_PATH=/usr/powerpc64le-linux-gnu -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_OPENMP=ON \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN'
+          cmake --build build --target $ENGINE_TARGETS -j $(nproc)
+
+      - name: Compile the launcher
+        id: launcher
+        continue-on-error: true
+        run: cmake --build build --target aidevgen-launcher -j $(nproc)
+
+      - name: Are the files there, and for ppc64le
+        id: check
+        run: |
+          cd build/bin
+          ls -l
+          ls libggml-cpu*.so
+          for f in $ENGINE_TARGETS *.so; do
+            kind=$(file -bL "$f")
+            case "$kind" in
+              *"LSB"*"PowerPC"*) ;;
+              *) echo "missing or wrong processor: $f: $kind"; exit 1 ;;
+            esac
+          done
+          echo "files are there and are for ppc64le"
+
+      - name: Start it under an emulator, information only
+        id: emulator
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          sudo apt-get install -y qemu-user
+          curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
+          cd build/bin
+          qemu-ppc64le -L /usr/powerpc64le-linux-gnu ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 > "$RUNNER_TEMP/emulator.log" 2>&1 \
+            || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/emulator.log" | tail -n 60; exit 1; }
+          echo "ran under the emulator"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -R licenses build/bin/licenses
+          tar -czf "aidevgen-${VERSION}-linux-ppc64le-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-linux-ppc64le.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-ppc64le
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-linux-ppc64le.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| linux-ppc64le | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | files for ppc64le: ${{ steps.check.outcome }} | emulator (information only): ${{ steps.emulator.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ RISC-V 64 (cross-compiled)
+  # Compiled and looked at here; the only run is an emulator try, for information.
+  # Built without HTTPS and without OpenMP.
+  linux-riscv64:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-riscv64 ') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-14-riscv64-linux-gnu g++-14-riscv64-linux-gnu
+
+      - name: Compile the engine
+        id: engine
+        run: |
+          cmake -B build -G Ninja $COMMON \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
+            -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc-14 -DCMAKE_CXX_COMPILER=riscv64-linux-gnu-g++-14 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_FIND_ROOT_PATH=/usr/riscv64-linux-gnu -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_OPENMP=OFF -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_OPENSSL=OFF \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN'
+          cmake --build build --target $ENGINE_TARGETS -j $(nproc)
+
+      - name: Compile the launcher
+        id: launcher
+        continue-on-error: true
+        run: cmake --build build --target aidevgen-launcher -j $(nproc)
+
+      - name: Are the files there, and for RISC-V
+        id: check
+        run: |
+          cd build/bin
+          ls -l
+          ls libggml-cpu*.so
+          for f in $ENGINE_TARGETS *.so; do
+            kind=$(file -bL "$f")
+            case "$kind" in
+              *"UCB RISC-V"*) ;;
+              *) echo "missing or wrong processor: $f: $kind"; exit 1 ;;
+            esac
+          done
+          echo "files are there and are for RISC-V"
+
+      - name: Start it under an emulator, information only
+        id: emulator
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          sudo apt-get install -y qemu-user
+          curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
+          cd build/bin
+          qemu-riscv64 -L /usr/riscv64-linux-gnu ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 > "$RUNNER_TEMP/emulator.log" 2>&1 \
+            || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/emulator.log" | tail -n 60; exit 1; }
+          echo "ran under the emulator"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -R licenses build/bin/licenses
+          tar -czf "aidevgen-${VERSION}-linux-riscv64-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-linux-riscv64.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-riscv64
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-linux-riscv64.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| linux-riscv64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | files for RISC-V: ${{ steps.check.outcome }} | emulator (information only): ${{ steps.emulator.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ LoongArch 64 (cross-compiled)
+  # Compiled and looked at, never run here. Needs a processor with LASX.
+  # Built without HTTPS and without OpenMP; one processor library (no variants for LoongArch).
+  linux-loongarch64:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-loongarch64 ') }}
+    runs-on: ubuntu-24.04
+    container: debian@sha256:653dfb9f86c3782e8369d5f7d29bb8faba1f4bff9025db46e807fa4c22903671
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Tools (dated Debian package snapshot)
+        run: |
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb http://snapshot.debian.org/archive/debian/20250515T202920Z/ trixie main" > /etc/apt/sources.list.d/debian-ports.list
+          printf '%s\n' 'quiet "true";' 'APT::Get::Assume-Yes "true";' 'APT::Install-Recommends "false";' \
+            'Acquire::Check-Valid-Until "false";' 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/99snapshot-repos
+          apt-get update
+          apt-get install -y ca-certificates debian-ports-archive-keyring cmake git file
+          dpkg --add-architecture loong64
+          echo "deb [arch=loong64] http://snapshot.debian.org/archive/debian-ports/20250515T194251Z/ sid main" > /etc/apt/sources.list.d/loong64-ports.list
+          apt-get update || true   # some addresses are missing for one of the two processor types
+          apt-get install -y --no-install-recommends build-essential gcc-14-loongarch64-linux-gnu g++-14-loongarch64-linux-gnu
+
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Compile the engine
+        id: engine
+        run: |
+          cmake -B build $COMMON \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=loongarch64 \
+            -DCMAKE_C_COMPILER=loongarch64-linux-gnu-gcc-14 -DCMAKE_CXX_COMPILER=loongarch64-linux-gnu-g++-14 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_FIND_ROOT_PATH=/usr/lib/loongarch64-linux-gnu -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=OFF \
+            -DGGML_OPENMP=OFF -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_OPENSSL=OFF \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN'
+          cmake --build build --target $ENGINE_TARGETS -j $(nproc)
+
+      - name: Compile the launcher
+        id: launcher
+        continue-on-error: true
+        run: cmake --build build --target aidevgen-launcher -j $(nproc)
+
+      - name: Are the files there, and for LoongArch
+        id: check
+        run: |
+          cd build/bin
+          ls -l
+          ls libggml-cpu*.so
+          for f in $ENGINE_TARGETS *.so; do
+            kind=$(file -bL "$f")
+            case "$kind" in
+              *"LoongArch"*) ;;
+              *) echo "missing or wrong processor: $f: $kind"; exit 1 ;;
+            esac
+          done
+          echo "files are there and are for LoongArch"
+
+      - name: Pack
+        run: |
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp LICENSE NOTICE build/bin/
+          cp -R licenses build/bin/licenses
+          tar -czf "aidevgen-${VERSION}-linux-loongarch64-UNTESTED.tar.gz" -C build/bin .
+          sha256sum aidevgen-*.tar.gz | tee SHA256-linux-loongarch64.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-loongarch64
+          retention-days: 7
+          path: |
+            aidevgen-*.tar.gz
+            SHA256-linux-loongarch64.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| linux-loongarch64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | files for LoongArch: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ iPhone and iPad library
+  # A library only (xcframework), built with the build script that comes with the source. Never run here.
+  ios-xcframework:
+    if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' ios-xcframework ') }}
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      # Two names this source needs on Apple, given to the compiler from outside; no file is changed.
+      # The second one makes a Linux-only free-memory question answer "not known", which the source allows for.
+      ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
+      APPLE_NAME: _SC_AVPHYS_PAGES=-1
+    outputs:
+      engine: ${{ steps.engine.outcome }}
+      check: ${{ steps.check.outcome }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Choose Xcode
+        run: sudo xcode-select -s /Applications/Xcode_26.4.app
+
+      - name: Compile the library
+        id: engine
+        run: |
+          # the build script sets its own compiler flags, so the extra settings go in through this file
+          printf 'GCC_PREPROCESSOR_DEFINITIONS = $(inherited) %s %s AIDEVGEN_VERSION_RAW=%s\n' \
+            "$ARM_NAME" "$APPLE_NAME" "$VERSION" > "$RUNNER_TEMP/extra.xcconfig"
+          XCODE_XCCONFIG_FILE="$RUNNER_TEMP/extra.xcconfig" ./build-xcframework.sh ios-device
+
+      - name: Is the library there, and for iPhone processors
+        id: check
+        run: |
+          find build-apple/llama.xcframework -maxdepth 3
+          lib=build-apple/llama.xcframework/ios-arm64/llama.framework/llama
+          test -f "$lib"
+          kind=$(file -bL "$lib")
+          echo "$kind"
+          case "$kind" in
+            *"Mach-O"*"arm64"*) ;;
+            *) echo "wrong kind of file"; exit 1 ;;
+          esac
+
+      - name: Pack
+        run: |
+          {
+            echo "aidevgen engine ${VERSION}: library for iPhone and iPad (llama.xcframework)."
+            echo "UNTESTED: it was compiled only and never run on a phone or tablet."
+            echo "Library only: no app, no server, no command line programs, no model."
+            echo "Needs: iOS or iPadOS 16.4 or newer on a 64-bit ARM device, and Xcode to put it into an app"
+            echo "(add the framework to the app and choose Embed and Sign). The simulator is not included."
+          } > build-apple/NEEDS.txt
+          cp LICENSE NOTICE build-apple/
+          cp -R licenses build-apple/licenses
+          (cd build-apple && zip -r -y -q "../aidevgen-${VERSION}-ios-xcframework-LIBRARY-ONLY-UNTESTED.zip" llama.xcframework NEEDS.txt LICENSE NOTICE licenses)
+          shasum -a 256 aidevgen-*.zip | tee SHA256-ios-xcframework.txt
+
+      - name: Keep the files
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-xcframework
+          retention-days: 7
+          path: |
+            aidevgen-*.zip
+            SHA256-ios-xcframework.txt
+
+      - name: Result line
+        if: ${{ always() }}
+        run: |
+          echo "| ios-xcframework | library: ${{ steps.engine.outcome }} | launcher: none for iPhone | right processor: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------ One table for the whole run
+  summary:
+    if: ${{ always() }}
+    needs:
+      - linux-arm64
+      - windows-arm64
+      - windows-arm64-check
+      - macos-arm64
+      - macos-x64
+      - linux-x64-rocm
+      - windows-x64-rocm
+      - linux-arm64-cuda
+      - linux-arm64-vulkan
+      - windows-arm64-vulkan
+      - windows-arm64-vulkan-check
+      - linux-x64-sycl
+      - windows-x64-sycl
+      - linux-x64-openvino
+      - windows-x64-openvino
+      - android-arm64
+      - android-arm64-opencl
+      - linux-arm64-opencl
+      - windows-arm64-opencl
+      - linux-s390x
+      - linux-ppc64le
+      - linux-riscv64
+      - linux-loongarch64
+      - ios-xcframework
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Table of all builds
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, os
+          needs = json.loads(os.environ["NEEDS"])
+          print("| build | job | engine | launcher | check |")
+          print("|---|---|---|---|---|")
+          for name in sorted(needs):
+              o = needs[name].get("outputs") or {}
+              print("| %s | %s | %s | %s | %s |" % (name, needs[name]["result"], o.get("engine", ""), o.get("launcher", ""), o.get("check", "")))
+          print("")
+          print("Every file of this run is UNTESTED: compiled, and at most started once on a GitHub machine with a tiny model.")
+          EOF

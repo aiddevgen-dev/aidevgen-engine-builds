@@ -1,0 +1,2 @@
+# keep every file byte for byte on every machine (the word list must not change its line ends)
+* -text
