@@ -43,7 +43,7 @@ on:
         required: true
         default: 'gfx1100'
       mac_machine:
-        description: 'GitHub machine for the two Apple-processor builds (macos-26, macos-15 or macos-14)'
+        description: 'GitHub machine for the two Apple-processor builds (macos-26 or macos-15; GitHub no longer offers macos-14)'
         required: true
         default: 'macos-26'
 
@@ -111,7 +111,6 @@ jobs:
 
       - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         run: cmake --build build --target aidevgen-launcher -j $(nproc)
 
       - name: Self-check on this machine (tiny model, processor)
@@ -212,7 +211,6 @@ jobs:
 
       - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
@@ -918,7 +916,6 @@ jobs:
 
       - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         run: cmake --build build --target aidevgen-launcher -j $(nproc)
 
       - name: Card library was made (no NVIDIA card here, it is not run)
@@ -1027,7 +1024,6 @@ jobs:
 
       - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         run: cmake --build build --target aidevgen-launcher -j $(nproc)
 
       - name: Card library was made
@@ -1156,7 +1152,6 @@ jobs:
 
       - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
@@ -2238,7 +2233,6 @@ jobs:
 
       - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         run: cmake --build build --target aidevgen-launcher -j $(nproc)
 
       - name: Are the files and the OpenCL library there, and for ARM64
@@ -2346,7 +2340,6 @@ jobs:
 
       - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
@@ -2447,7 +2440,6 @@ jobs:
 
       - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         run: cmake --build build --target aidevgen-launcher -j $(nproc)
 
       - name: Are the files there, and for s390x
@@ -2532,7 +2524,6 @@ jobs:
 
       - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         run: cmake --build build --target aidevgen-launcher -j $(nproc)
 
       - name: Are the files there, and for ppc64le
@@ -2630,7 +2621,6 @@ jobs:
 
       - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         run: cmake --build build --target aidevgen-launcher -j $(nproc)
 
       - name: Are the files there, and for RISC-V
@@ -2740,7 +2730,6 @@ jobs:
 
       - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         run: cmake --build build --target aidevgen-launcher -j $(nproc)
 
       - name: Are the files there, and for LoongArch
