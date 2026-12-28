@@ -42,6 +42,10 @@ on:
         description: 'AMD card chips for the ROCm builds, separated by ; (gfx1100 = RX 7900 XTX / XT / GRE)'
         required: true
         default: 'gfx1100'
+      mac_machine:
+        description: 'GitHub machine for the two Apple-processor builds (macos-26, macos-15 or macos-14)'
+        required: true
+        default: 'macos-26'
 
 permissions:
   contents: read
@@ -299,7 +303,7 @@ jobs:
   # Engine only: the launcher has no Mac code yet. Its step is here to show what is missing.
   macos-arm64:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' macos-arm64 ') }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac_machine }}
     timeout-minutes: 120
     env:
       # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
@@ -2508,7 +2512,7 @@ jobs:
   # A library only (xcframework), built with the build script that comes with the source. Never run here.
   ios-xcframework:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' ios-xcframework ') }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac_machine }}
     timeout-minutes: 120
     env:
       # Two names this source needs on Apple, given to the compiler from outside; no file is changed.
@@ -2527,7 +2531,10 @@ jobs:
           fetch-depth: 1
 
       - name: Choose Xcode
-        run: sudo xcode-select -s /Applications/Xcode_26.4.app
+        run: |
+          # the Xcode the source's own recipe uses, where the machine has it; else the machine's own
+          if [ -d /Applications/Xcode_26.4.app ]; then sudo xcode-select -s /Applications/Xcode_26.4.app; fi
+          xcodebuild -version
 
       - name: Compile the library
         id: engine
