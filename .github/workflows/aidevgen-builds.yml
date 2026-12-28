@@ -232,6 +232,8 @@ jobs:
           Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt build\bin\Release\
           Copy-Item LICENSE, NOTICE build\bin\Release\
           Copy-Item licenses build\bin\Release\licenses -Recurse
+          # the HTTPS library compiled into these programs: its licence text travels with them
+          Copy-Item build\_deps\boringssl-src\LICENSE build\bin\Release\licenses\LICENSE-boringssl
           Get-ChildItem build\bin\Release | Format-Table Name, Length -AutoSize
           $zip = "aidevgen-${env:VERSION}-windows-arm64-UNTESTED.zip"
           7z a -snl $zip .\build\bin\Release\*
@@ -416,6 +418,8 @@ jobs:
           cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
+          # the HTTPS library compiled into these programs: its licence text travels with them
+          cp build/_deps/boringssl-src/LICENSE build/bin/licenses/LICENSE-boringssl
           tar -czf "aidevgen-${VERSION}-macos-arm64-UNTESTED.tar.gz" -C build/bin .
           shasum -a 256 aidevgen-*.tar.gz | tee SHA256-macos-arm64.txt
 
@@ -523,6 +527,8 @@ jobs:
           cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
+          # the HTTPS library compiled into these programs: its licence text travels with them
+          cp build/_deps/boringssl-src/LICENSE build/bin/licenses/LICENSE-boringssl
           tar -czf "aidevgen-${VERSION}-macos-x64-UNTESTED.tar.gz" -C build/bin .
           shasum -a 256 aidevgen-*.tar.gz | tee SHA256-macos-x64.txt
 
@@ -777,6 +783,19 @@ jobs:
             if (-not $files) { throw "no $name in the kit" }
             $files | Copy-Item -Destination out -Force
           }
+          # the licence texts AMD ships with its kit travel with the three AMD files
+          $site = (Get-Item $binPath).Parent.Parent.FullName
+          $texts = Get-ChildItem $site -Directory | Where-Object { $_.Name -match 'rocm' } |
+            ForEach-Object { Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue } |
+            Where-Object { $_.Name -match '^(LICEN[CS]E|NOTICE|COPYING|COPYRIGHT)' -and $_.Length -lt 400000 }
+          if (-not $texts) { throw "no licence text found in the AMD kit" }
+          New-Item -ItemType Directory -Force out\licenses-amd | Out-Null
+          foreach ($t in $texts) {
+            $name = $t.FullName.Substring($site.Length + 1) -replace '[\\/:]', '__'
+            Copy-Item $t.FullName (Join-Path out\licenses-amd $name) -Force
+          }
+          "licence texts taken from the AMD kit: $(@($texts).Count)"
+          Get-ChildItem out\licenses-amd | Select-Object -First 80 -ExpandProperty Name
           Copy-Item LICENSE out
           @"
           aidevgen engine $($env:VERSION): card library for AMD cards (ROCm $env:ROCM_VERSION), Windows x64. UNTESTED.
@@ -2116,6 +2135,8 @@ jobs:
           cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
+          # the HTTPS library compiled into these programs: its licence text travels with them
+          cp build/_deps/boringssl-src/LICENSE build/bin/licenses/LICENSE-boringssl
           tar -czf "aidevgen-${VERSION}-android-arm64-UNTESTED.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-android-arm64.txt
 
@@ -2211,6 +2232,8 @@ jobs:
           cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
+          # the HTTPS library compiled into these programs: its licence text travels with them
+          cp build/_deps/boringssl-src/LICENSE build/bin/licenses/LICENSE-boringssl
           tar -czf "aidevgen-${VERSION}-android-arm64-opencl-UNTESTED.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-android-arm64-opencl.txt
 
@@ -2303,6 +2326,8 @@ jobs:
           cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
+          # the HTTPS library compiled into these programs: its licence text travels with them
+          cp build/_deps/boringssl-src/LICENSE build/bin/licenses/LICENSE-boringssl
           tar -czf "aidevgen-${VERSION}-linux-arm64-opencl-UNTESTED.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-arm64-opencl.txt
 
@@ -2423,6 +2448,8 @@ jobs:
           Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt build\bin\Release\
           Copy-Item LICENSE, NOTICE build\bin\Release\
           Copy-Item -Recurse licenses build\bin\Release\licenses
+          # the HTTPS library compiled into these programs: its licence text travels with them
+          Copy-Item build\_deps\boringssl-src\LICENSE build\bin\Release\licenses\LICENSE-boringssl
           $zip = "aidevgen-$env:VERSION-windows-arm64-opencl-UNTESTED.zip"
           7z a -snl $zip .\build\bin\Release\*
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
