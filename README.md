@@ -59,6 +59,8 @@ holds the engine; the run's table says which parts were made.
 - On ARM processors, one routine for the ternary model type runs in its plain form, not the form
   tuned for the processor. Replies are the same.
 - The Linux packages are made on Ubuntu 24.04 and need a system of that age or newer.
+- `linux-s390x`, `linux-riscv64` and `linux-loongarch64` have no HTTPS, so they cannot download a model.
+  Put the model file on the machine yourself and start `llama-server -m <model file>`.
 
 ## Start a run
 

@@ -119,7 +119,9 @@ jobs:
           ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
             || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
           grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
-          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          ./llama-server --version > "$RUNNER_TEMP/version.log" 2>&1 || true
+          grep -q "aidevgen: ${VERSION}" "$RUNNER_TEMP/version.log" \
+            || { head -n 20 "$RUNNER_TEMP/version.log"; echo "the version text is not in the program"; exit 1; }
           echo "self-check passed"
 
       - name: Launcher check on a copy (its output is kept out of the log)
@@ -198,7 +200,7 @@ jobs:
           if errorlevel 1 exit /b 1
           cmake -S . -B build -G "Ninja Multi-Config" %COMMON% ^
             -D CMAKE_TOOLCHAIN_FILE=cmake/arm64-windows-llvm.cmake ^
-            -DLLAMA_BUILD_BORINGSSL=ON ^
+            -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_BUILD_BORINGSSL=ON ^
             -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=OFF ^
             -DGGML_OPENMP=ON -DGGML_OPENMP_FETCH=ON -DGGML_CUDA=OFF -DGGML_VULKAN=OFF
           if errorlevel 1 exit /b 1
@@ -274,7 +276,8 @@ jobs:
             throw "self-check failed"
           }
           Get-Content check.log | Where-Object { $_ -match 'load_backend|aidevgenengine' }
-          if (-not (Select-String -Path check.log -SimpleMatch "release $env:VERSION" -Quiet)) { throw "the version text is not in the program" }
+          cmd /c ".\run\llama-server.exe --version > version.log 2>&1"
+          if (-not (Select-String -Path version.log -SimpleMatch "aidevgen: $env:VERSION" -Quiet)) { throw "the version text is not in the program" }
           "self-check passed"
 
       - name: Launcher check (its output is kept out of the log)
@@ -325,7 +328,7 @@ jobs:
         id: engine
         run: |
           sysctl -n machdep.cpu.brand_string hw.memsize hw.logicalcpu
-          cmake -B build $COMMON -DLLAMA_BUILD_BORINGSSL=ON \
+          cmake -B build $COMMON -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_BUILD_BORINGSSL=ON \
             -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=@loader_path'
@@ -344,7 +347,9 @@ jobs:
           ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
             || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
           grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
-          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          ./llama-server --version > "$RUNNER_TEMP/version.log" 2>&1 || true
+          grep -q "aidevgen: ${VERSION}" "$RUNNER_TEMP/version.log" \
+            || { head -n 20 "$RUNNER_TEMP/version.log"; echo "the version text is not in the program"; exit 1; }
           echo "self-check passed"
 
       - name: Metal on this machine's virtual graphics (information only, not a test of a real Mac)
@@ -411,7 +416,7 @@ jobs:
         id: engine
         run: |
           sysctl -n machdep.cpu.brand_string hw.memsize hw.logicalcpu
-          cmake -B build $COMMON -DLLAMA_BUILD_BORINGSSL=ON \
+          cmake -B build $COMMON -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_BUILD_BORINGSSL=ON \
             -DGGML_NATIVE=OFF -DGGML_METAL=OFF \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=@loader_path'
@@ -430,7 +435,9 @@ jobs:
           ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
             || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
           grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
-          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          ./llama-server --version > "$RUNNER_TEMP/version.log" 2>&1 || true
+          grep -q "aidevgen: ${VERSION}" "$RUNNER_TEMP/version.log" \
+            || { head -n 20 "$RUNNER_TEMP/version.log"; echo "the version text is not in the program"; exit 1; }
           echo "self-check passed"
 
       - name: Pack
@@ -558,7 +565,9 @@ jobs:
           ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
             || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
           grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
-          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          ./llama-server --version > "$RUNNER_TEMP/version.log" 2>&1 || true
+          grep -q "aidevgen: ${VERSION}" "$RUNNER_TEMP/version.log" \
+            || { head -n 20 "$RUNNER_TEMP/version.log"; echo "the version text is not in the program"; exit 1; }
           echo "self-check passed"
 
       - name: Launcher check on a copy (its output is kept out of the log)
@@ -810,7 +819,9 @@ jobs:
           ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
             || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
           grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
-          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          ./llama-server --version > "$RUNNER_TEMP/version.log" 2>&1 || true
+          grep -q "aidevgen: ${VERSION}" "$RUNNER_TEMP/version.log" \
+            || { head -n 20 "$RUNNER_TEMP/version.log"; echo "the version text is not in the program"; exit 1; }
           echo "self-check passed"
 
       - name: Pack
@@ -911,7 +922,9 @@ jobs:
           ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
             || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
           grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
-          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          ./llama-server --version > "$RUNNER_TEMP/version.log" 2>&1 || true
+          grep -q "aidevgen: ${VERSION}" "$RUNNER_TEMP/version.log" \
+            || { head -n 20 "$RUNNER_TEMP/version.log"; echo "the version text is not in the program"; exit 1; }
           echo "self-check passed"
 
       - name: Software graphics run, information only
@@ -1126,7 +1139,8 @@ jobs:
             throw "self-check failed"
           }
           Get-Content check.log | Where-Object { $_ -match 'load_backend|aidevgenengine' }
-          if (-not (Select-String -Path check.log -SimpleMatch "release $env:VERSION" -Quiet)) { throw "the version text is not in the program" }
+          cmd /c ".\llama-server.exe --version > version.log 2>&1"
+          if (-not (Select-String -Path version.log -SimpleMatch "aidevgen: $env:VERSION" -Quiet)) { throw "the version text is not in the program" }
           Write-Host "self-check passed"
 
       - name: Result line
@@ -1233,7 +1247,9 @@ jobs:
           ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
             || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
           grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
-          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          ./llama-server --version > "$RUNNER_TEMP/version.log" 2>&1 || true
+          grep -q "aidevgen: ${VERSION}" "$RUNNER_TEMP/version.log" \
+            || { head -n 20 "$RUNNER_TEMP/version.log"; echo "the version text is not in the program"; exit 1; }
           echo "self-check passed"
 
       - name: List of devices, information only
@@ -1525,7 +1541,9 @@ jobs:
           ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
             || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
           grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
-          grep -q "release ${VERSION}" "$RUNNER_TEMP/check.log"
+          ./llama-server --version > "$RUNNER_TEMP/version.log" 2>&1 || true
+          grep -q "aidevgen: ${VERSION}" "$RUNNER_TEMP/version.log" \
+            || { head -n 20 "$RUNNER_TEMP/version.log"; echo "the version text is not in the program"; exit 1; }
           echo "self-check passed"
 
       - name: OpenVINO on this processor, information only
