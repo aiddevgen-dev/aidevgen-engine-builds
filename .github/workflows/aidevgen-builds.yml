@@ -777,25 +777,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item build\bin\Release\ggml-hip.dll out
-          $binPath = (rocm-sdk path --bin).Trim()
-          foreach ($name in "amdhip64_7.dll", "rocm_kpack.dll", "amd_comgr.dll") {
-            $files = Get-ChildItem -Path $binPath -Filter $name -ErrorAction SilentlyContinue
-            if (-not $files) { throw "no $name in the kit" }
-            $files | Copy-Item -Destination out -Force
-          }
-          # the licence texts AMD ships with its kit travel with the three AMD files
-          $site = (Get-Item $binPath).Parent.Parent.FullName
-          $texts = Get-ChildItem $site -Directory | Where-Object { $_.Name -match 'rocm' } |
-            ForEach-Object { Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue } |
-            Where-Object { $_.Name -match '^(LICEN[CS]E|NOTICE|COPYING|COPYRIGHT)' -and $_.Length -lt 400000 }
-          if (-not $texts) { throw "no licence text found in the AMD kit" }
-          New-Item -ItemType Directory -Force out\licenses-amd | Out-Null
-          foreach ($t in $texts) {
-            $name = $t.FullName.Substring($site.Length + 1) -replace '[\\/:]', '__'
-            Copy-Item $t.FullName (Join-Path out\licenses-amd $name) -Force
-          }
-          "licence texts taken from the AMD kit: $(@($texts).Count)"
-          Get-ChildItem out\licenses-amd | Select-Object -First 80 -ExpandProperty Name
+          # No file of AMD's kit goes into the package: AMD states no terms for passing its HIP run-time on
+          # and says applications do not distribute it. The kit is needed on the PC anyway (rocblas, hipblas).
           Copy-Item LICENSE out
           @"
           aidevgen engine $($env:VERSION): card library for AMD cards (ROCm $env:ROCM_VERSION), Windows x64. UNTESTED.
@@ -806,7 +789,11 @@ jobs:
 
           Needed on the PC:
           - the AMD graphics driver
-          - the ROCm $env:ROCM_VERSION run-time files (rocblas and hipblas), findable through PATH
+          - AMD's ROCm $env:ROCM_VERSION run-time files, findable through PATH. They are NOT in this zip:
+            amdhip64_7.dll, amd_comgr.dll, rocm_kpack.dll, and the rocblas and hipblas libraries.
+            AMD gives them out in its ROCm kit. This package was built against the kit installed with
+              python -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel]==$env:ROCM_VERSION"
+            and the folder that "rocm-sdk path --bin" prints holds these files.
 
           aidevgen.exe chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a card through this
           library. To use it, start llama-server yourself:
@@ -876,6 +863,9 @@ jobs:
           $ErrorActionPreference = "Stop"
           $zip = "aidevgen-$env:VERSION-windows-x64-rocm-UNTESTED.zip"
           if (Test-Path pkg\aidevgen-log.txt) { throw "a log of this build machine is in the package" }
+          $maker = Get-ChildItem pkg -Recurse -File | Where-Object { $_.Name -match '^(amdhip|amd_comgr|rocm_|rocblas|hipblas|libhipblas|librocblas)' }
+          if ($maker) { throw "a file of AMD's kit is in the package: $($maker.Name -join ' ')" }
+          if (Test-Path pkg\licenses-amd) { throw "the folder licenses-amd is in the package" }
           foreach ($name in "ggml-cuda.dll", "cublas64_12.dll", "cublasLt64_12.dll", "cudart64_12.dll") {
             if (Test-Path "pkg\$name") { throw "an NVIDIA file is still in the package: $name" }
           }
@@ -1558,38 +1548,8 @@ jobs:
           mkdir -p out
           cp build/bin/ggml-sycl.dll out/
 
-          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_sycl_blas.6.dll" out/
-          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_core.3.dll" out/
-          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_def.3.dll" out/
-          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_avx2.3.dll" out/
-          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_tbb_thread.3.dll" out/
-          cp "$ONEAPI_ROOT/mkl/latest/bin/mkl_intel_thread.3.dll" out/
-          cp "$ONEAPI_ROOT/mkl/latest/bin/libimalloc.dll" out/
-
-          cp "$ONEAPI_ROOT/compiler/latest/bin/ur_adapter_level_zero.dll" out/
-          cp "$ONEAPI_ROOT/compiler/latest/bin/ur_adapter_level_zero_v2.dll" out/
-          cp "$ONEAPI_ROOT/compiler/latest/bin/ur_loader_shared.dll" out/
-          cp "$ONEAPI_ROOT/compiler/latest/bin/ur_win_proxy_loader.dll" out/
-          ZE_LOADER_DLL=$(find "$ONEAPI_ROOT" "$LEVEL_ZERO_V1_SDK_PATH" -iname ze_loader.dll -print -quit 2>/dev/null || true)
-          if [ -n "$ZE_LOADER_DLL" ]; then
-            cp "$ZE_LOADER_DLL" out/
-          else
-            echo "no Level Zero loader found in the kit; the graphics driver has to provide it"
-          fi
-
-          cp "$ONEAPI_ROOT/compiler/latest/bin/sycl9.dll" out/
-          cp "$ONEAPI_ROOT/compiler/latest/bin/svml_dispmd.dll" out/
-          cp "$ONEAPI_ROOT/compiler/latest/bin/libmmd.dll" out/
-          cp "$ONEAPI_ROOT/compiler/latest/bin/libiomp5md.dll" out/
-          cp "$ONEAPI_ROOT/compiler/latest/bin/sycl-ls.exe" out/
-
-          cp "$ONEAPI_ROOT/dnnl/latest/bin/dnnl.dll" out/
-          cp "$ONEAPI_ROOT/tbb/latest/bin/tbb12.dll" out/
-
-          cp "$ONEAPI_ROOT/tcm/latest/bin/tcm.dll" out/
-          cp "$ONEAPI_ROOT/tcm/latest/bin/libhwloc-15.dll" out/
-          cp "$ONEAPI_ROOT/umf/latest/bin/umf.dll" out/
-
+          # No file of Intel's oneAPI kit goes into the package: sycl-ls.exe is not on Intel's list of files
+          # that may be passed on, and the SYCL run-time files come with terms this package does not carry.
           cp LICENSE out/
           cat > out/NEEDS-SYCL.txt <<EOF
           aidevgen engine ${VERSION}: card library for Intel cards (SYCL), Windows x64. UNTESTED.
@@ -1597,7 +1557,14 @@ jobs:
           In this zip: the Windows x64 package of this version as released (engine and launcher), without its
           NVIDIA files, and this card library added to it.
 
-          Needed on the PC: the Intel graphics driver. The oneAPI run-time files are in this zip.
+          Needed on the PC:
+          - the Intel graphics driver
+          - Intel's oneAPI run-time files of version ${ONEAPI_INSTALLER_VERSION}, findable through PATH. They are NOT in this zip:
+            the SYCL run-time (sycl9.dll and the files it loads), oneMKL, oneDNN and TBB.
+            Intel gives them out free of charge. This package was built with Intel's
+            "Deep Learning Essentials" kit ${ONEAPI_INSTALLER_VERSION} and its oneDNN kit. With a oneAPI kit installed, this
+            line in a command prompt makes the files findable before llama-server.exe is started:
+              "C:\Program Files (x86)\Intel\oneAPI\setvars.bat"
 
           aidevgen.exe chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a card through this
           library. To use it, start llama-server yourself:
@@ -1658,6 +1625,9 @@ jobs:
         timeout-minutes: 10
         run: |
           Copy-Item pkg try -Recurse
+          # Intel's kit on PATH, as on a PC where the kit is installed
+          $kit = "C:\Program Files (x86)\Intel\oneAPI"
+          $env:PATH = (("compiler", "mkl", "dnnl", "tbb", "tcm", "umf" | ForEach-Object { "$kit\$_\latest\bin" }) -join ";") + ";" + $env:PATH
           cmd /c ".\try\llama-server.exe --list-devices > devices.log 2>&1"
           "llama-server --list-devices ended with code $LASTEXITCODE"
           Get-Content devices.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 25
@@ -1671,6 +1641,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           $zip = "aidevgen-$env:VERSION-windows-x64-sycl-UNTESTED.zip"
           if (Test-Path pkg\aidevgen-log.txt) { throw "a log of this build machine is in the package" }
+          $maker = Get-ChildItem pkg -Recurse -File | Where-Object { $_.Name -match '^(sycl|mkl_|ur_|svml_|libmmd|libiomp5|dnnl|tbb|tcm|libhwloc|umf|libimalloc|ze_loader)' }
+          if ($maker) { throw "a file of Intel's kit is in the package: $($maker.Name -join ' ')" }
           foreach ($name in "ggml-cuda.dll", "cublas64_12.dll", "cublasLt64_12.dll", "cudart64_12.dll") {
             if (Test-Path "pkg\$name") { throw "an NVIDIA file is still in the package: $name" }
           }
@@ -1764,23 +1736,12 @@ jobs:
           source ./openvino_toolkit/setupvars.sh
           cmake --build build --target aidevgen-launcher -j $(nproc)
 
-      - name: Add the OpenVINO run-time files
-        run: |
-          OPENVINO_ROOT=./openvino_toolkit
-          ov_lib="$OPENVINO_ROOT/runtime/lib/intel64"
-          cp -P "$ov_lib"/libopenvino.so* \
-                "$ov_lib"/libopenvino_c.so* \
-                "$ov_lib"/libopenvino_*_plugin.so \
-                "$ov_lib"/libopenvino_intel_npu_compiler*.so \
-                "$OPENVINO_ROOT"/runtime/3rdparty/tbb/lib/*.so* \
-                build/bin/
-          cp -P /usr/lib/x86_64-linux-gnu/libOpenCL.so.1* build/bin/ 2>/dev/null || true
-          cp "$ov_lib"/cache.json build/bin/ 2>/dev/null || true
-          cp -r "$OPENVINO_ROOT"/docs/licensing build/bin/openvino-licensing
-
       - name: OpenVINO library was made
         id: card
         run: |
+          # No OpenVINO file goes into the package (Intel's own licence covers the kit's run-time files).
+          # With the kit set up, as on a computer where OpenVINO is installed, every file must be found.
+          source "$GITHUB_WORKSPACE/openvino_toolkit/setupvars.sh"
           cd build/bin
           test -f libggml-openvino.so
           ldd libggml-openvino.so
@@ -1807,6 +1768,7 @@ jobs:
           OV_CPU_MAX_ISA: AVX512_CORE_VNNI
           ONEDNN_MAX_CPU_ISA: AVX512_CORE_VNNI
         run: |
+          source "$GITHUB_WORKSPACE/openvino_toolkit/setupvars.sh"
           BIN="$GITHUB_WORKSPACE/build/bin"
           cd "$RUNNER_TEMP"
           "$BIN/llama-server" --list-devices
@@ -1825,7 +1787,13 @@ jobs:
           aidevgen engine ${VERSION} for Linux x64 with OpenVINO ${OPENVINO_VERSION_MAJOR}. UNTESTED.
           Built on Ubuntu 24.04. Older Linux systems may not start these programs.
 
-          The OpenVINO and TBB run-time files are in this package.
+          Needed on the computer: Intel's OpenVINO ${OPENVINO_VERSION_MAJOR} run-time files. They are NOT in this package.
+          Intel gives them out free of charge. This package was built with the archive
+            openvino_toolkit_ubuntu24_${OPENVINO_VERSION_FULL}_x86_64.tgz
+          from https://storage.openvinotoolkit.org/repositories/openvino/packages/${OPENVINO_VERSION_MAJOR}/linux/
+          Unpack it and run this in the terminal before llama-server, so that the files are found:
+            source <the unpacked folder>/setupvars.sh
+          Without them the programs still start and use the processor.
           For an Intel card or NPU the computer also needs the Intel card or NPU driver.
 
           aidevgen chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a device through OpenVINO.
@@ -1833,6 +1801,9 @@ jobs:
           GGML_OPENVINO_DEVICE says otherwise. For an Intel card:
             GGML_OPENVINO_DEVICE=GPU ./llama-server -m <model file> -ngl 99
           EOF
+          if ls build/bin | grep -E '^(libopenvino|libtbb|libhwloc|libOpenCL|cache\.json|openvino-licensing)'; then
+            echo "a file of Intel's kit is in the package"; exit 1
+          fi
           tar -czf "aidevgen-${VERSION}-linux-x64-openvino-UNTESTED.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-x64-openvino.txt
 
@@ -1929,12 +1900,7 @@ jobs:
           $ov = (Get-ChildItem -Directory openvino_toolkit | Select-Object -First 1).FullName
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item build\bin\Release\ggml-openvino.dll out
-          Copy-Item (Join-Path $ov 'runtime\bin\intel64\Release\*.dll') out
-          Copy-Item (Join-Path $ov 'runtime\bin\intel64\Release\cache.json') out
-          Get-ChildItem (Join-Path $ov 'runtime\3rdparty\tbb\bin') -Filter 'tbb*.dll' | Where-Object { $_.Name -notmatch '_debug' } | Copy-Item -Destination out
-          if (Test-Path build\bin\Release\OpenCL.dll) { Copy-Item build\bin\Release\OpenCL.dll out }
-          New-Item -ItemType Directory -Force out\openvino-licensing | Out-Null
-          Copy-Item (Join-Path $ov 'docs\licensing\*') out\openvino-licensing -Recurse -Force
+          # No OpenVINO file goes into the package (Intel's own licence covers the kit's run-time files).
           Copy-Item LICENSE out
           @"
           aidevgen engine $($env:VERSION): OpenVINO $env:OPENVINO_VERSION_MAJOR library, Windows x64. UNTESTED.
@@ -1942,7 +1908,12 @@ jobs:
           In this zip: the Windows x64 package of this version as released (engine and launcher), without its
           NVIDIA files, and this card library added to it.
 
-          The OpenVINO and TBB run-time files are in this zip.
+          Needed on the PC: Intel's OpenVINO $env:OPENVINO_VERSION_MAJOR run-time files (openvino.dll and its plugins, tbb12.dll).
+          They are NOT in this zip. Intel gives them out free of charge. This package was built with the archive
+            openvino_toolkit_windows_$($env:OPENVINO_VERSION_FULL)_x86_64.zip
+          from https://storage.openvinotoolkit.org/repositories/openvino/packages/$env:OPENVINO_VERSION_MAJOR/windows/
+          Unpack it and run its setupvars.bat in the command prompt before llama-server.exe, so that the files are found.
+          If the list below names OpenCL.dll: that file comes with the graphics driver.
           For an Intel card or NPU the PC also needs the Intel graphics or NPU driver.
 
           aidevgen.exe chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a device through OpenVINO.
@@ -2002,6 +1973,9 @@ jobs:
         timeout-minutes: 10
         run: |
           Copy-Item pkg try -Recurse
+          # Intel's kit on PATH, as on a PC where OpenVINO is installed and set up (and the OpenCL loader of this build)
+          $ov = (Get-ChildItem -Directory openvino_toolkit | Select-Object -First 1).FullName
+          $env:PATH = "$ov\runtime\bin\intel64\Release;$ov\runtime\3rdparty\tbb\bin;$PWD\build\bin\Release;" + $env:PATH
           cmd /c ".\try\llama-server.exe --list-devices > devices.log 2>&1"
           "llama-server --list-devices ended with code $LASTEXITCODE"
           Get-Content devices.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 25
@@ -2015,6 +1989,9 @@ jobs:
           $ErrorActionPreference = "Stop"
           $zip = "aidevgen-$env:VERSION-windows-x64-openvino-UNTESTED.zip"
           if (Test-Path pkg\aidevgen-log.txt) { throw "a log of this build machine is in the package" }
+          $maker = Get-ChildItem pkg -Recurse -File | Where-Object { $_.Name -match '^(openvino|tbb|OpenCL\.dll|cache\.json)' }
+          if ($maker) { throw "a file of Intel's kit is in the package: $($maker.Name -join ' ')" }
+          if (Test-Path pkg\openvino-licensing) { throw "the folder openvino-licensing is in the package" }
           foreach ($name in "ggml-cuda.dll", "cublas64_12.dll", "cublasLt64_12.dll", "cudart64_12.dll") {
             if (Test-Path "pkg\$name") { throw "an NVIDIA file is still in the package: $name" }
           }
