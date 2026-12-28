@@ -1248,8 +1248,12 @@ jobs:
           source /opt/intel/oneapi/setvars.sh
           curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
           cd build/bin
+          # On a machine without an Intel card (as here) the card library stops every program at start
+          # ("can not find preferred GPU platform"), so the processor check runs with it set aside.
+          mv libggml-sycl.so "$RUNNER_TEMP/"
           ./llama-bench -m "$RUNNER_TEMP/tiny.gguf" -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > "$RUNNER_TEMP/check.log" 2>&1 \
             || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/check.log" | tail -n 60; exit 1; }
+          mv "$RUNNER_TEMP/libggml-sycl.so" .
           grep -E 'load_backend|aidevgenengine' "$RUNNER_TEMP/check.log" || true
           ./llama-server --version > "$RUNNER_TEMP/version.log" 2>&1 || true
           grep -q "aidevgen: ${VERSION}" "$RUNNER_TEMP/version.log" \
@@ -1284,6 +1288,10 @@ jobs:
           yourself:
             ./llama-server --list-devices
             ./llama-server -m <model file> --device SYCL0 -ngl 99
+
+          Seen when this package was made, on a machine without a graphics card: with libggml-sycl.so in
+          the folder every program stops at start with "can not find preferred GPU platform". On such a
+          computer take libggml-sycl.so out of the folder to use the processor.
 
           Files that are not found before setvars.sh is run:
           EOF
@@ -1421,6 +1429,10 @@ jobs:
           library. To use it, start llama-server yourself:
             llama-server.exe --list-devices
             llama-server.exe -m <model file> --device SYCL0 -ngl 99
+
+          Only for a PC with an Intel card. The Linux build of this library, on a machine without a
+          graphics card, stopped every program at start with "can not find preferred GPU platform".
+          If that happens here, take ggml-sycl.dll out of the folder again.
 
           Files that ggml-sycl.dll asks for:
           EOF
