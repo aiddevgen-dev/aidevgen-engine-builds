@@ -43,7 +43,7 @@ on:
         required: true
         default: 'gfx1100'
       mac_machine:
-        description: 'GitHub machine for the two Apple-processor builds (macos-26 or macos-15; GitHub no longer offers macos-14)'
+        description: 'GitHub machine for the two Apple-processor builds (macos-26 or macos-15; with macos-15-intel the Mac package is compiled for Apple processors but not started)'
         required: true
         default: 'macos-26'
 
@@ -335,7 +335,7 @@ jobs:
           sysctl -n machdep.cpu.brand_string hw.memsize hw.logicalcpu
           cmake -B build $COMMON -DLLAMA_BUILD_LIBRESSL=OFF -DLLAMA_BUILD_BORINGSSL=ON \
             -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=@loader_path'
           cmake --build build --target $ENGINE_TARGETS -j $(sysctl -n hw.logicalcpu)
 
@@ -345,6 +345,7 @@ jobs:
 
       - name: Self-check on this machine (tiny model, processor)
         id: check
+        if: ${{ runner.arch == 'ARM64' }}
         run: |
           curl -L --fail -o "$RUNNER_TEMP/tiny.gguf" "$TINY_MODEL_URL"
           cd build/bin
@@ -358,6 +359,7 @@ jobs:
 
       - name: Metal on this machine's virtual graphics (information only, not a test of a real Mac)
         id: metal
+        if: ${{ runner.arch == 'ARM64' }}
         continue-on-error: true
         run: |
           cd build/bin
@@ -367,6 +369,7 @@ jobs:
 
       - name: Launcher check on a copy (only what it found on this machine is shown)
         id: launchercheck
+        if: ${{ runner.arch == 'ARM64' }}
         timeout-minutes: 5
         run: |
           cp -R build/bin "$RUNNER_TEMP/try"
@@ -377,6 +380,21 @@ jobs:
           python3 "$GITHUB_WORKSPACE/recipe/tools/show-plan.py" "$RUNNER_TEMP/plan.log"
           echo "launcher check passed"
 
+      - name: On an Intel build machine the programs cannot be started (their kind is checked)
+        id: kind
+        if: ${{ runner.arch != 'ARM64' }}
+        run: |
+          cd build/bin
+          for f in llama-server llama-cli llama-bench llama-perplexity aidevgen $(ls *.dylib 2>/dev/null); do
+            lipo -archs "$f" | grep -qx arm64 || { echo "$f is not made for Apple processors"; exit 1; }
+          done
+          cat > NOT-STARTED.txt <<EOF
+          This package was compiled on an Intel build machine for Apple processors (M1 and later),
+          because no Apple-processor build machine was free. No program in it was started before it
+          was packed. Every program and library was checked to be made for Apple processors.
+          EOF
+          echo "every program and library is made for Apple processors; none was started on this machine"
+
       - name: Pack
         run: |
           cat > build/bin/MAC-NEEDS.txt <<EOF
@@ -384,8 +402,8 @@ jobs:
           Needs macOS 13.3 or newer.
 
           In this folder: the engine (llama-server and the other engine programs) and the launcher (aidevgen).
-          The launcher's Mac code is new and was added when this package was made; it has only been started
-          on a build machine, never with a real model on a real Mac.
+          The launcher's Mac code is new and was added when this package was made; it has never been used
+          with a real model on a real Mac. If the file NOT-STARTED.txt is in this folder, read it too.
 
           The launcher plans for the processor only in this version. To use the Mac's graphics (Metal),
           start llama-server yourself and add -ngl 99:
@@ -413,7 +431,7 @@ jobs:
       - name: Result line
         if: ${{ always() }}
         run: |
-          echo "| macos-arm64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | launcher check: ${{ steps.launchercheck.outcome }} | Metal on virtual graphics: ${{ steps.metal.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| macos-arm64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | launcher check: ${{ steps.launchercheck.outcome }} | Metal on virtual graphics: ${{ steps.metal.outcome }} | kind check on an Intel machine: ${{ steps.kind.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
 
   # ------------------------------------------------------------------ Mac with Intel processors
   # Engine and launcher (its Mac code is added from patches/), processor only (no Metal). Needs a processor
