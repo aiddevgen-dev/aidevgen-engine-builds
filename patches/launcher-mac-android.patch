@@ -1,0 +1,328 @@
+diff --git a/tools/CMakeLists.txt b/tools/CMakeLists.txt
+index 07d293d..a519518 100644
+--- a/tools/CMakeLists.txt
++++ b/tools/CMakeLists.txt
+@@ -46,8 +46,8 @@ else()
+         add_subdirectory(tuning)
+     endif()
+     add_subdirectory(results)
+-    if (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+-        # the consumer launcher (aidevgen); its OS glue covers Windows and Linux only
++    if (WIN32 OR CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Android)$")
++        # the consumer launcher (aidevgen); its OS glue covers Windows, Linux, macOS (Darwin) and Android (Termux) only
+         add_subdirectory(aidevgen-launcher)
+     endif()
+ endif()
+diff --git a/tools/aidevgen-launcher/launcher-core.cpp b/tools/aidevgen-launcher/launcher-core.cpp
+index 54f3fa7..46254d4 100644
+--- a/tools/aidevgen-launcher/launcher-core.cpp
++++ b/tools/aidevgen-launcher/launcher-core.cpp
+@@ -284,6 +284,8 @@ std::string server_impl_lib_name() {
+ #ifdef _WIN32
+     // llama-server.exe is a small stub on Windows; the engine code is in this DLL, next to it
+     return "llama-server-impl.dll";
++#elif defined(__APPLE__)
++    return "libllama-server-impl.dylib";
+ #else
+     return "libllama-server-impl.so";
+ #endif
+diff --git a/tools/aidevgen-launcher/launcher-main.cpp b/tools/aidevgen-launcher/launcher-main.cpp
+index 469d004..d3375e0 100644
+--- a/tools/aidevgen-launcher/launcher-main.cpp
++++ b/tools/aidevgen-launcher/launcher-main.cpp
+@@ -53,12 +53,21 @@
+ #    include <poll.h>
+ #    include <signal.h>
+ #    include <spawn.h>
++#    if defined(__APPLE__)
++#        include <mach-o/dyld.h> // _NSGetExecutablePath: the launcher's own path
++#        include <mach/mach.h>   // host_statistics64: the free memory
++#        include <sys/types.h>   // before sysctl.h, which needs its types
++#        include <sys/sysctl.h>  // sysctlbyname: memory and cores
++#    else
+ #    include <sys/prctl.h>
++#    endif
+ #    include <sys/file.h>
+ #    include <sys/socket.h>
+ #    include <sys/stat.h>
++#    if !defined(__APPLE__)
+ #    include <sys/sysinfo.h>
+ #    include <sys/sysmacros.h> // major()/minor(): the model-disk type check (st_dev -> /sys/dev/block/M:m)
++#    endif
+ #    include <sys/time.h>
+ #    include <sys/types.h>
+ #    include <sys/wait.h>
+@@ -68,6 +77,10 @@
+ #    include <fstream>
+ #    include <sstream>
+ extern char ** environ;
++#    if defined(__APPLE__)
++#        undef MSG_NOSIGNAL // only newer macOS versions know it; new_socket() sets SO_NOSIGPIPE, which does the same
++#        define MSG_NOSIGNAL 0
++#    endif
+ #endif
+ 
+ // plain ASCII only in user-facing text (constraints.md): these used to be U+2026/U+2014
+@@ -163,6 +176,13 @@ static FILE * open_for_write(const std::string & path) {
+ #ifdef _WIN32
+     // shared, so the log can be opened in Notepad while aidevgen runs; "N": not inherited by llama-server
+     return _wfsopen(to_wide(path).c_str(), L"wbN", _SH_DENYNO);
++#elif defined(__APPLE__)
++    // close-on-exec, so llama-server and the browser don't inherit it; not every macOS knows the "e" for it
++    FILE * f = fopen(path.c_str(), "wb");
++    if (f != nullptr) {
++        fcntl(fileno(f), F_SETFD, FD_CLOEXEC);
++    }
++    return f;
+ #else
+     // "e": close-on-exec, so llama-server and xdg-open don't inherit it
+     return fopen(path.c_str(), "wbe");
+@@ -444,6 +464,22 @@ static bool locate_self(std::string & exe, std::string & dir) {
+         buf.resize(buf.size() * 2);
+     }
+     const size_t sep = exe.find_last_of("\\/");
++#elif defined(__APPLE__)
++    std::vector<char> buf(PATH_MAX);
++    uint32_t          size = (uint32_t) buf.size();
++    if (_NSGetExecutablePath(buf.data(), &size) != 0) { // too small: `size` is now the length it needs
++        buf.resize(size);
++        if (_NSGetExecutablePath(buf.data(), &size) != 0) {
++            return false;
++        }
++    }
++    // the path as it was started: a link to the program leads to its real folder
++    char resolved[PATH_MAX];
++    if (::realpath(buf.data(), resolved) == nullptr) {
++        return false;
++    }
++    exe = resolved;
++    const size_t sep = exe.find_last_of('/');
+ #else
+     std::vector<char> buf(PATH_MAX);
+     const ssize_t n = readlink("/proc/self/exe", buf.data(), buf.size() - 1);
+@@ -573,6 +609,15 @@ static int count_bits(uint64_t v) {
+ #    include <dirent.h>
+ #    include <sys/statvfs.h>
+ 
++#    if defined(__APPLE__)
++// one of the system's numbers by name; 0 if this Mac does not have it. some are 4 bytes long, some 8: a Mac puts the
++// low bytes first, so both come out right
++static uint64_t mac_number(const char * name) {
++    uint64_t value = 0;
++    size_t   size  = sizeof(value);
++    return sysctlbyname(name, &value, &size, nullptr, 0) == 0 ? value : 0;
++}
++#    else
+ // a small system file as text; "" if it can't be opened
+ static std::string read_text_file(const std::string & path) {
+     std::ifstream     f(path);
+@@ -580,6 +625,7 @@ static std::string read_text_file(const std::string & path) {
+     text << f.rdbuf();
+     return text.str();
+ }
++#    endif
+ #endif
+ 
+ static void detect_ram_and_cores(hw_info & hw) {
+@@ -644,6 +690,20 @@ static void detect_ram_and_cores(hw_info & hw) {
+         hw.physical_cores = physical;
+         detect_perf_cores(perf_records, hw.perf_cores, hw.perf_core_mask);
+     }
++#elif defined(__APPLE__)
++    hw.ram_bytes      = mac_number("hw.memsize");
++    const int logical = (int) mac_number("hw.logicalcpu");
++    if (logical > 0) {
++        hw.logical_cores = logical;
++    }
++    hw.physical_cores = (int) mac_number("hw.physicalcpu");
++    hw.smt            = hw.physical_cores > 0 && hw.logical_cores > hw.physical_cores;
++    // fast and small cores: only Macs with an Apple processor name the two kinds. perf_core_mask stays empty, because
++    // macOS lets no program choose the cores it runs on: the plan then only sets how many threads read the prompt
++    const int fast = (int) mac_number("hw.perflevel0.physicalcpu");
++    if (fast > 0 && fast < hw.physical_cores) {
++        hw.perf_cores = fast;
++    }
+ #else
+     // MemTotal from /proc/meminfo; sysinfo() if that can't be read
+     if (!meminfo_bytes(read_text_file("/proc/meminfo"), "MemTotal", hw.ram_bytes)) {
+@@ -853,6 +913,18 @@ static disk_kind detect_model_disk(const model_drive &) {
+     if (::stat(dir.c_str(), &st) != 0) {
+         return disk_kind::unknown;
+     }
++#if defined(__APPLE__)
++    // no /sys here. every Mac with an Apple processor has an SSD inside, so a folder on the volume that holds the
++    // system's own data is on an SSD. any other volume can be a drive that was plugged in, and some Intel Macs have a
++    // spinning disk inside: unknown
++#    if defined(__arm64__)
++    struct stat inside = {};
++    if (::stat("/System/Volumes/Data", &inside) == 0 && inside.st_dev == st.st_dev) {
++        return disk_kind::ssd;
++    }
++#    endif
++    return disk_kind::unknown;
++#else
+     const std::string sys_path =
+         "/sys/dev/block/" + std::to_string(major(st.st_dev)) + ":" + std::to_string(minor(st.st_dev));
+     char resolved[PATH_MAX];
+@@ -872,6 +944,7 @@ static disk_kind detect_model_disk(const model_drive &) {
+     const std::string rotational = read_sysfs_line(device_dir + "/queue/rotational");
+     const std::string removable  = read_sysfs_line(device_dir + "/removable");
+     return disk_kind_from_sysfs(rotational, removable, device_dir);
++#endif
+ }
+ #endif
+ 
+@@ -960,10 +1033,20 @@ static bool spawn_child(const std::vector<std::string> & argv, const std::string
+     return true;
+ #else
+     int fds[2];
++#if defined(__APPLE__)
++    // no pipe2() here. children are started one after the other, so none can get the pipe of another
++    if (pipe(fds) != 0) {
++        err = std::string("pipe failed: ") + std::strerror(errno);
++        return false;
++    }
++    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
++    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
++#else
+     if (pipe2(fds, O_CLOEXEC) != 0) {
+         err = std::string("pipe2 failed: ") + std::strerror(errno);
+         return false;
+     }
++#endif
+     std::vector<char *> cargv;
+     for (const auto & a : argv) {
+         cargv.push_back(const_cast<char *>(a.c_str()));
+@@ -980,7 +1063,9 @@ static bool spawn_child(const std::vector<std::string> & argv, const std::string
+     }
+     if (pid == 0) {
+         // child: only async-signal-safe calls until exec
++#if !defined(__APPLE__) // macOS has no such signal: there an engine whose launcher was killed goes on until it is stopped
+         prctl(PR_SET_PDEATHSIG, SIGTERM); // die with the launcher, even if it is killed
++#endif
+         if (getppid() != parent) {
+             _exit(127);
+         }
+@@ -1374,6 +1459,18 @@ static uint64_t free_ram_bytes() {
+     MEMORYSTATUSEX ms = {};
+     ms.dwLength       = sizeof(ms);
+     return GlobalMemoryStatusEx(&ms) ? (uint64_t) ms.ullAvailPhys : 0;
++#elif defined(__APPLE__)
++    const mach_port_t      host  = mach_host_self();
++    vm_size_t              page  = 0;
++    vm_statistics64_data_t vm    = {};
++    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
++    if (host_page_size(host, &page) != KERN_SUCCESS ||
++        host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) != KERN_SUCCESS) {
++        return 0;
++    }
++    // the free pages include the ones read ahead on a guess, which are not counted here; the inactive ones can be given back
++    const uint64_t unused = vm.free_count > vm.speculative_count ? (uint64_t) vm.free_count - vm.speculative_count : 0;
++    return (unused + vm.inactive_count) * (uint64_t) page;
+ #else
+     uint64_t bytes = 0;
+     return meminfo_bytes(read_text_file("/proc/meminfo"), "MemAvailable", bytes) ? bytes : 0;
+@@ -1688,11 +1785,18 @@ static double drive_read_speed(const std::string & path) {
+         VirtualFree(buf, 0, MEM_RELEASE);
+     }
+     CloseHandle(h);
++#else
++#if defined(__APPLE__)
++    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+ #else
+     const int fd = open(path.c_str(), O_RDONLY | O_DIRECT | O_CLOEXEC);
++#endif
+     if (fd < 0) {
+         return 0;
+     }
++#if defined(__APPLE__)
++    fcntl(fd, F_NOCACHE, 1); // in place of O_DIRECT; what is in the file cache already still comes from there
++#endif
+     void *      buf = nullptr;
+     struct stat st  = {};
+     if (posix_memalign(&buf, 4096, piece) == 0 && fstat(fd, &st) == 0) {
+@@ -1795,7 +1899,17 @@ using socket_t = int;
+ static const socket_t BAD_SOCKET = -1;
+ static void close_socket(socket_t s) { close(s); }
+ static socket_t new_socket() {
++#if defined(__APPLE__)
++    const int s = socket(AF_INET, SOCK_STREAM, 0);
++    if (s >= 0) {
++        const int on = 1;
++        fcntl(s, F_SETFD, FD_CLOEXEC);
++        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)); // a closed connection is an error, not a signal
++    }
++    return s;
++#else
+     return socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
++#endif
+ }
+ #endif
+ 
+@@ -2006,11 +2120,19 @@ static bool open_browser(const std::string & url) {
+     posix_spawn_file_actions_addopen(&fa, STDIN_FILENO,  "/dev/null", O_RDONLY, 0);
+     posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+     posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
++#if defined(__APPLE__)
++    std::string prog = "open";
++#else
+     std::string prog = "xdg-open";
++#endif
+     std::string arg  = url;
+     char * const av[] = { &prog[0], &arg[0], nullptr };
+     pid_t pid = -1;
++#if defined(__APPLE__)
++    const int rc = posix_spawnp(&pid, "open", &fa, nullptr, av, environ);
++#else
+     const int rc = posix_spawnp(&pid, "xdg-open", &fa, nullptr, av, environ);
++#endif
+     posix_spawn_file_actions_destroy(&fa);
+     if (rc != 0) {
+         return false;
+@@ -2252,6 +2374,7 @@ static std::string file_sha256(const std::string & path) {
+ }
+ 
+ #ifndef _WIN32
++#if !defined(__APPLE__) // the Mac's Finder opens a terminal window by itself
+ // Linux, started from a file manager (no terminal): run again inside a terminal emulator so there is a
+ // window to read; without one, say so in the log and on the desktop, and never run unseen
+ static bool spawn_detached(const std::vector<std::string> & argv) {
+@@ -2329,6 +2452,7 @@ static int relaunch_in_terminal(const std::string & self_exe, const std::vector<
+     return 1;
+ }
+ #endif
++#endif
+ 
+ //
+ // main
+@@ -3023,6 +3147,14 @@ static bool enter_pressed() {
+         }
+     }
+     return false;
++#elif defined(__APPLE__)
++    // select(), not poll(): on macOS poll() does not work for every terminal
++    fd_set keys;
++    FD_ZERO(&keys);
++    FD_SET(STDIN_FILENO, &keys);
++    timeval no_wait = {};
++    char    buf[256];
++    return keys_are_ours() && select(STDIN_FILENO + 1, &keys, nullptr, nullptr, &no_wait) > 0 && read(STDIN_FILENO, buf, sizeof(buf)) > 0; // a line
+ #else
+     pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
+     char   buf[256];
+@@ -3567,6 +3699,7 @@ static int run(const cli_request & req, const std::vector<std::string> & args) {
+     }
+ 
+ #ifndef _WIN32
++#if !defined(__APPLE__)
+     // double-clicked in a file manager: no terminal to show anything in, so open one. an app that starts aidevgen
+     // has no terminal either, but it wants no window
+     if (!req.help && !g_json && !g_no_browser &&
+@@ -3574,6 +3707,7 @@ static int run(const cli_request & req, const std::vector<std::string> & args) {
+                                     [](const char * name) { return get_env(name); })) {
+         return relaunch_in_terminal(self_exe, args, bindir);
+     }
++#endif
+ #endif
+ 
+     setup_console();

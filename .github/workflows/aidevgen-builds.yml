@@ -300,7 +300,7 @@ jobs:
           "| windows-arm64-check | self-check: ${{ steps.check.outcome }} | launcher check: ${{ steps.launchercheck.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
 
   # ------------------------------------------------------------------ Mac with Apple processors
-  # Engine only: the launcher has no Mac code yet. Its step is here to show what is missing.
+  # Engine and launcher. The launcher's Mac code is not in version 1.2.6: it is added from patches/ here.
   macos-arm64:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' macos-arm64 ') }}
     runs-on: ${{ inputs.mac_machine }}
@@ -328,6 +328,9 @@ jobs:
           path: recipe
           fetch-depth: 1
 
+      - name: Add the launcher's code for this system (version 1.2.6 has it for Windows and Linux only)
+        run: git apply --verbose recipe/patches/launcher-mac-android.patch || patch -p1 < recipe/patches/launcher-mac-android.patch
+
       - name: Compile the engine
         id: engine
         run: |
@@ -338,9 +341,8 @@ jobs:
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=@loader_path'
           cmake --build build --target $ENGINE_TARGETS -j $(sysctl -n hw.logicalcpu)
 
-      - name: Compile the launcher (it has no Mac code yet)
+      - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         run: cmake --build build --target aidevgen-launcher -j $(sysctl -n hw.logicalcpu)
 
       - name: Self-check on this machine (tiny model, processor)
@@ -365,13 +367,40 @@ jobs:
             || { grep -v -E '^\||per second|t/s' "$RUNNER_TEMP/metal.log" | tail -n 60; exit 1; }
           echo "the Metal run ended without an error"
 
+      - name: Launcher check on a copy (only what it found on this machine is shown)
+        id: launchercheck
+        timeout-minutes: 5
+        run: |
+          cp -R build/bin "$RUNNER_TEMP/try"
+          cd "$RUNNER_TEMP/try"
+          ./aidevgen --help > "$RUNNER_TEMP/help.log" 2>&1 || { echo "the launcher's help ended with an error"; exit 1; }
+          ./aidevgen --dothemath --json < /dev/null > "$RUNNER_TEMP/plan.log" 2>&1 \
+            || { echo "the launcher ended with an error"; grep -v -E 'speed|per second|t/s' "$RUNNER_TEMP/plan.log" | tail -n 30; exit 1; }
+          python3 "$GITHUB_WORKSPACE/recipe/tools/show-plan.py" "$RUNNER_TEMP/plan.log"
+          echo "launcher check passed"
+
       - name: Pack
         run: |
-          rm -f build/bin/aidevgen
+          cat > build/bin/MAC-NEEDS.txt <<EOF
+          aidevgen engine ${VERSION} for Mac (Apple processors, M1 and later). UNTESTED.
+          Needs macOS 13.3 or newer.
+
+          In this folder: the engine (llama-server and the other engine programs) and the launcher (aidevgen).
+          The launcher's Mac code is new and was added when this package was made; it has only been started
+          on a build machine, never with a real model on a real Mac.
+
+          The launcher plans for the processor only in this version. To use the Mac's graphics (Metal),
+          start llama-server yourself and add -ngl 99:
+            ./llama-server -m <model file> -ngl 99
+
+          These programs are not signed with an Apple developer account. If macOS refuses to start them after
+          a download, this command in the Terminal takes the block off the folder (not tried by us):
+            xattr -dr com.apple.quarantine <this folder>
+          EOF
           cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
-          tar -czf "aidevgen-${VERSION}-macos-arm64-ENGINE-ONLY-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-macos-arm64-UNTESTED.tar.gz" -C build/bin .
           shasum -a 256 aidevgen-*.tar.gz | tee SHA256-macos-arm64.txt
 
       - name: Keep the files
@@ -386,10 +415,11 @@ jobs:
       - name: Result line
         if: ${{ always() }}
         run: |
-          echo "| macos-arm64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | Metal on virtual graphics: ${{ steps.metal.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| macos-arm64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | launcher check: ${{ steps.launchercheck.outcome }} | Metal on virtual graphics: ${{ steps.metal.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
 
   # ------------------------------------------------------------------ Mac with Intel processors
-  # Engine only, processor only (no Metal). Needs a processor with AVX2, which every Intel Mac that can
+  # Engine and launcher (its Mac code is added from patches/), processor only (no Metal). Needs a processor
+  # with AVX2, which every Intel Mac that can
   # run macOS 13.3 has.
   macos-x64:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' macos-x64 ') }}
@@ -416,6 +446,9 @@ jobs:
           path: recipe
           fetch-depth: 1
 
+      - name: Add the launcher's code for this system (version 1.2.6 has it for Windows and Linux only)
+        run: git apply --verbose recipe/patches/launcher-mac-android.patch || patch -p1 < recipe/patches/launcher-mac-android.patch
+
       - name: Compile the engine
         id: engine
         run: |
@@ -426,9 +459,8 @@ jobs:
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=@loader_path'
           cmake --build build --target $ENGINE_TARGETS -j $(sysctl -n hw.logicalcpu)
 
-      - name: Compile the launcher (it has no Mac code yet)
+      - name: Compile the launcher
         id: launcher
-        continue-on-error: true
         run: cmake --build build --target aidevgen-launcher -j $(sysctl -n hw.logicalcpu)
 
       - name: Self-check on this machine (tiny model, processor)
@@ -444,13 +476,38 @@ jobs:
             || { head -n 20 "$RUNNER_TEMP/version.log"; echo "the version text is not in the program"; exit 1; }
           echo "self-check passed"
 
+      - name: Launcher check on a copy (only what it found on this machine is shown)
+        id: launchercheck
+        timeout-minutes: 5
+        run: |
+          cp -R build/bin "$RUNNER_TEMP/try"
+          cd "$RUNNER_TEMP/try"
+          ./aidevgen --help > "$RUNNER_TEMP/help.log" 2>&1 || { echo "the launcher's help ended with an error"; exit 1; }
+          ./aidevgen --dothemath --json < /dev/null > "$RUNNER_TEMP/plan.log" 2>&1 \
+            || { echo "the launcher ended with an error"; grep -v -E 'speed|per second|t/s' "$RUNNER_TEMP/plan.log" | tail -n 30; exit 1; }
+          python3 "$GITHUB_WORKSPACE/recipe/tools/show-plan.py" "$RUNNER_TEMP/plan.log"
+          echo "launcher check passed"
+
       - name: Pack
         run: |
-          rm -f build/bin/aidevgen
+          cat > build/bin/MAC-NEEDS.txt <<EOF
+          aidevgen engine ${VERSION} for Mac (Intel processors). UNTESTED.
+          Needs macOS 13.3 or newer.
+
+          In this folder: the engine (llama-server and the other engine programs) and the launcher (aidevgen).
+          The launcher's Mac code is new and was added when this package was made; it has only been started
+          on a build machine, never with a real model on a real Mac.
+
+          The launcher plans for the processor only in this version.
+
+          These programs are not signed with an Apple developer account. If macOS refuses to start them after
+          a download, this command in the Terminal takes the block off the folder (not tried by us):
+            xattr -dr com.apple.quarantine <this folder>
+          EOF
           cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
-          tar -czf "aidevgen-${VERSION}-macos-x64-ENGINE-ONLY-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-macos-x64-UNTESTED.tar.gz" -C build/bin .
           shasum -a 256 aidevgen-*.tar.gz | tee SHA256-macos-x64.txt
 
       - name: Keep the files
@@ -465,7 +522,7 @@ jobs:
       - name: Result line
         if: ${{ always() }}
         run: |
-          echo "| macos-x64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| macos-x64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | launcher check: ${{ steps.launchercheck.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
 
   # ------------------------------------------------------------------ AMD cards with ROCm, Linux x64
   # No AMD card on the build machine: the card library is compiled and listed, never run.
@@ -607,7 +664,7 @@ jobs:
         run: |
           echo "| linux-x64-rocm | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | card library made: ${{ steps.check.outcome }} | processor self-check: ${{ steps.cpucheck.outcome }} | launcher check: ${{ steps.launchercheck.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
 
-  # ------------------------------------------------------------------ AMD cards through ROCm, Windows x64 (card library only)
+  # ------------------------------------------------------------------ AMD cards through ROCm, Windows x64 (the release package with the card library added)
   windows-x64-rocm:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' windows-x64-rocm ') }}
     runs-on: windows-2022
@@ -624,6 +681,12 @@ jobs:
         with:
           repository: ${{ inputs.source_repo }}
           ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
           fetch-depth: 1
 
       - name: Disk space before the kit
@@ -687,7 +750,7 @@ jobs:
           $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1).FullName
           & $dumpbin /nologo /dependents $dll | Tee-Object -FilePath imports.txt
 
-      - name: Pack
+      - name: Collect the card library and its files
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force out | Out-Null
@@ -703,7 +766,8 @@ jobs:
           aidevgen engine $env:VERSION: card library for AMD cards (ROCm $env:ROCM_VERSION), Windows x64. UNTESTED.
           Built for these card chips only: $env:ROCM_TARGETS
 
-          How to use: copy these files into the folder of the Windows x64 package of the same version.
+          In this zip: the Windows x64 package of this version as released (engine and launcher), without its
+          NVIDIA files, and this card library added to it.
 
           Needed on the PC:
           - the AMD graphics driver
@@ -717,8 +781,63 @@ jobs:
           Files that ggml-hip.dll asks for:
           "@ | Set-Content out\NEEDS-ROCM.txt
           Get-Content imports.txt | Add-Content out\NEEDS-ROCM.txt
-          $zip = "aidevgen-$env:VERSION-windows-x64-rocm-LIBRARY-ONLY-UNTESTED.zip"
-          7z a $zip .\out\*
+
+      - name: Put the released Windows x64 package around the library (engine and launcher)
+        id: wrap
+        shell: pwsh
+        env:
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          # engine and launcher come unchanged from the tested release package of the same version
+          $base = "https://github.com/$env:SOURCE_REPO/releases/download/$env:SOURCE_REF"
+          curl.exe -L --fail --retry 3 -sS -o base.zip "$base/aidevgen-windows-x64.zip"
+          if ($LASTEXITCODE -ne 0) { throw "the release package could not be fetched" }
+          curl.exe -L --fail --retry 3 -sS -o base-sums.txt "$base/SHA256SUMS.txt"
+          if ($LASTEXITCODE -ne 0) { throw "the release checksums could not be fetched" }
+          $have = (Get-FileHash base.zip -Algorithm SHA256).Hash.ToLower()
+          $want = (Select-String -Path base-sums.txt -SimpleMatch "aidevgen-windows-x64.zip" | Select-Object -First 1).Line.Split(" ")[0].ToLower()
+          if ($have -ne $want) { throw "the release package does not match its checksum" }
+          7z x base.zip -opkg -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "unpacking failed" }
+          Remove-Item base.zip
+          # the NVIDIA part is left out: this package is for another card maker, and is 1 GB smaller without it
+          Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll -ErrorAction SilentlyContinue
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt pkg\ -Force
+          # processor check of the package on this machine before the card library goes in (tiny model)
+          Invoke-WebRequest $env:TINY_MODEL_URL -OutFile tiny.gguf
+          cmd /c ".\pkg\llama-bench.exe -m tiny.gguf -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > check.log 2>&1"
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content check.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 60
+            throw "self-check failed"
+          }
+          cmd /c ".\pkg\llama-server.exe --version > version.log 2>&1"
+          if (-not (Select-String -Path version.log -SimpleMatch "aidevgen: $env:VERSION" -Quiet)) { throw "the version text is not in the program" }
+          "self-check passed (before the card library was added)"
+          Copy-Item out\* pkg\ -Recurse -Force
+          if (-not (Test-Path pkg\aidevgen.exe)) { throw "no launcher in the package" }
+          if (-not (Test-Path pkg\ggml-hip.dll)) { throw "no card library in the package" }
+
+      - name: With the card library, on a machine without that card (information only)
+        id: withcard
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          cmd /c ".\pkg\llama-server.exe --list-devices > devices.log 2>&1"
+          "llama-server --list-devices ended with code $LASTEXITCODE"
+          Get-Content devices.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 25
+          cmd /c "cd pkg && aidevgen.exe --dothemath --json < NUL > ..\plan.log 2>&1"
+          "the launcher's plan ended with code $LASTEXITCODE"
+          python recipe\tools\show-plan.py plan.log
+
+      - name: Pack
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "aidevgen-$env:VERSION-windows-x64-rocm-UNTESTED.zip"
+          7z a $zip .\pkg\* | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "packing failed" }
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-x64-rocm.txt
 
@@ -739,7 +858,7 @@ jobs:
       - name: Result line
         if: ${{ always() }}
         run: |
-          "| windows-x64-rocm | card library: ${{ steps.engine.outcome }} | launcher: not in this package | library listed: ${{ steps.check.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
+          "| windows-x64-rocm | card library: ${{ steps.engine.outcome }} | engine and launcher: ${{ steps.wrap.outcome }} (the release package) | with the library, no such card here: ${{ steps.withcard.outcome }} | library listed: ${{ steps.check.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
 
   # ------------------------------------------------------------------ NVIDIA cards on ARM Linux (full package)
   linux-arm64-cuda:
@@ -1317,7 +1436,7 @@ jobs:
         run: |
           echo "| linux-x64-sycl | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | card library listed: ${{ steps.card.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
 
-  # ------------------------------------------------------------------ Intel cards through SYCL, Windows x64 (card library only)
+  # ------------------------------------------------------------------ Intel cards through SYCL, Windows x64 (the release package with the card library added)
   windows-x64-sycl:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' windows-x64-sycl ') }}
     runs-on: windows-2022
@@ -1339,6 +1458,12 @@ jobs:
         with:
           repository: ${{ inputs.source_repo }}
           ref: ${{ inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
           fetch-depth: 1
 
       - name: Disk space before the kit
@@ -1379,7 +1504,7 @@ jobs:
           $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1).FullName
           & $dumpbin /nologo /dependents $dll | Tee-Object -FilePath imports.txt
 
-      - name: Pack
+      - name: Collect the card library and its files
         shell: bash
         run: |
           mkdir -p out
@@ -1421,7 +1546,8 @@ jobs:
           cat > out/NEEDS-SYCL.txt <<EOF
           aidevgen engine ${VERSION}: card library for Intel cards (SYCL), Windows x64. UNTESTED.
 
-          How to use: copy these files into the folder of the Windows x64 package of the same version.
+          In this zip: the Windows x64 package of this version as released (engine and launcher), without its
+          NVIDIA files, and this card library added to it.
 
           Needed on the PC: the Intel graphics driver. The oneAPI run-time files are in this zip.
 
@@ -1437,9 +1563,65 @@ jobs:
           Files that ggml-sycl.dll asks for:
           EOF
           cat imports.txt >> out/NEEDS-SYCL.txt
-          zip="aidevgen-${VERSION}-windows-x64-sycl-LIBRARY-ONLY-UNTESTED.zip"
-          7z a "$zip" ./out/*
-          sha256sum "$zip" | tee SHA256-windows-x64-sycl.txt
+
+      - name: Put the released Windows x64 package around the library (engine and launcher)
+        id: wrap
+        shell: pwsh
+        env:
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          # engine and launcher come unchanged from the tested release package of the same version
+          $base = "https://github.com/$env:SOURCE_REPO/releases/download/$env:SOURCE_REF"
+          curl.exe -L --fail --retry 3 -sS -o base.zip "$base/aidevgen-windows-x64.zip"
+          if ($LASTEXITCODE -ne 0) { throw "the release package could not be fetched" }
+          curl.exe -L --fail --retry 3 -sS -o base-sums.txt "$base/SHA256SUMS.txt"
+          if ($LASTEXITCODE -ne 0) { throw "the release checksums could not be fetched" }
+          $have = (Get-FileHash base.zip -Algorithm SHA256).Hash.ToLower()
+          $want = (Select-String -Path base-sums.txt -SimpleMatch "aidevgen-windows-x64.zip" | Select-Object -First 1).Line.Split(" ")[0].ToLower()
+          if ($have -ne $want) { throw "the release package does not match its checksum" }
+          7z x base.zip -opkg -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "unpacking failed" }
+          Remove-Item base.zip
+          # the NVIDIA part is left out: this package is for another card maker, and is 1 GB smaller without it
+          Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll -ErrorAction SilentlyContinue
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt pkg\ -Force
+          # processor check of the package on this machine before the card library goes in (tiny model)
+          Invoke-WebRequest $env:TINY_MODEL_URL -OutFile tiny.gguf
+          cmd /c ".\pkg\llama-bench.exe -m tiny.gguf -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > check.log 2>&1"
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content check.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 60
+            throw "self-check failed"
+          }
+          cmd /c ".\pkg\llama-server.exe --version > version.log 2>&1"
+          if (-not (Select-String -Path version.log -SimpleMatch "aidevgen: $env:VERSION" -Quiet)) { throw "the version text is not in the program" }
+          "self-check passed (before the card library was added)"
+          Copy-Item out\* pkg\ -Recurse -Force
+          if (-not (Test-Path pkg\aidevgen.exe)) { throw "no launcher in the package" }
+          if (-not (Test-Path pkg\ggml-sycl.dll)) { throw "no card library in the package" }
+
+      - name: With the card library, on a machine without that card (information only)
+        id: withcard
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          cmd /c ".\pkg\llama-server.exe --list-devices > devices.log 2>&1"
+          "llama-server --list-devices ended with code $LASTEXITCODE"
+          Get-Content devices.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 25
+          cmd /c "cd pkg && aidevgen.exe --dothemath --json < NUL > ..\plan.log 2>&1"
+          "the launcher's plan ended with code $LASTEXITCODE"
+          python recipe\tools\show-plan.py plan.log
+
+      - name: Pack
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "aidevgen-$env:VERSION-windows-x64-sycl-UNTESTED.zip"
+          7z a $zip .\pkg\* | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "packing failed" }
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-x64-sycl.txt
 
       - name: Keep the files
         uses: actions/upload-artifact@v7
@@ -1458,7 +1640,7 @@ jobs:
       - name: Result line
         if: ${{ always() }}
         run: |
-          "| windows-x64-sycl | card library: ${{ steps.engine.outcome }} | launcher: not in this package | library listed: ${{ steps.check.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
+          "| windows-x64-sycl | card library: ${{ steps.engine.outcome }} | engine and launcher: ${{ steps.wrap.outcome }} (the release package) | with the library, no such card here: ${{ steps.withcard.outcome }} | library listed: ${{ steps.check.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
 
   # ------------------------------------------------------------------ OpenVINO, Linux x64 (full package)
   linux-x64-openvino:
@@ -1637,6 +1819,12 @@ jobs:
           ref: ${{ inputs.source_ref }}
           fetch-depth: 1
 
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
       - name: Disk space before the kit
         shell: bash
         run: df -h
@@ -1680,7 +1868,7 @@ jobs:
           $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1).FullName
           & $dumpbin /nologo /dependents $dll | Tee-Object -FilePath imports.txt
 
-      - name: Pack
+      - name: Collect the card library and its files
         run: |
           $ErrorActionPreference = "Stop"
           $ov = (Get-ChildItem -Directory openvino_toolkit | Select-Object -First 1).FullName
@@ -1696,7 +1884,8 @@ jobs:
           @"
           aidevgen engine $env:VERSION: OpenVINO $env:OPENVINO_VERSION_MAJOR library, Windows x64. UNTESTED.
 
-          How to use: copy these files into the folder of the Windows x64 package of the same version.
+          In this zip: the Windows x64 package of this version as released (engine and launcher), without its
+          NVIDIA files, and this card library added to it.
 
           The OpenVINO and TBB run-time files are in this zip.
           For an Intel card or NPU the PC also needs the Intel graphics or NPU driver.
@@ -1711,8 +1900,63 @@ jobs:
           Files that ggml-openvino.dll asks for:
           "@ | Set-Content out\NEEDS-OPENVINO.txt
           Get-Content imports.txt | Add-Content out\NEEDS-OPENVINO.txt
-          $zip = "aidevgen-$env:VERSION-windows-x64-openvino-LIBRARY-ONLY-UNTESTED.zip"
-          7z a $zip .\out\*
+
+      - name: Put the released Windows x64 package around the library (engine and launcher)
+        id: wrap
+        shell: pwsh
+        env:
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          # engine and launcher come unchanged from the tested release package of the same version
+          $base = "https://github.com/$env:SOURCE_REPO/releases/download/$env:SOURCE_REF"
+          curl.exe -L --fail --retry 3 -sS -o base.zip "$base/aidevgen-windows-x64.zip"
+          if ($LASTEXITCODE -ne 0) { throw "the release package could not be fetched" }
+          curl.exe -L --fail --retry 3 -sS -o base-sums.txt "$base/SHA256SUMS.txt"
+          if ($LASTEXITCODE -ne 0) { throw "the release checksums could not be fetched" }
+          $have = (Get-FileHash base.zip -Algorithm SHA256).Hash.ToLower()
+          $want = (Select-String -Path base-sums.txt -SimpleMatch "aidevgen-windows-x64.zip" | Select-Object -First 1).Line.Split(" ")[0].ToLower()
+          if ($have -ne $want) { throw "the release package does not match its checksum" }
+          7z x base.zip -opkg -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "unpacking failed" }
+          Remove-Item base.zip
+          # the NVIDIA part is left out: this package is for another card maker, and is 1 GB smaller without it
+          Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll -ErrorAction SilentlyContinue
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt pkg\ -Force
+          # processor check of the package on this machine before the card library goes in (tiny model)
+          Invoke-WebRequest $env:TINY_MODEL_URL -OutFile tiny.gguf
+          cmd /c ".\pkg\llama-bench.exe -m tiny.gguf -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > check.log 2>&1"
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content check.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 60
+            throw "self-check failed"
+          }
+          cmd /c ".\pkg\llama-server.exe --version > version.log 2>&1"
+          if (-not (Select-String -Path version.log -SimpleMatch "aidevgen: $env:VERSION" -Quiet)) { throw "the version text is not in the program" }
+          "self-check passed (before the card library was added)"
+          Copy-Item out\* pkg\ -Recurse -Force
+          if (-not (Test-Path pkg\aidevgen.exe)) { throw "no launcher in the package" }
+          if (-not (Test-Path pkg\ggml-openvino.dll)) { throw "no card library in the package" }
+
+      - name: With the card library, on a machine without that card (information only)
+        id: withcard
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          cmd /c ".\pkg\llama-server.exe --list-devices > devices.log 2>&1"
+          "llama-server --list-devices ended with code $LASTEXITCODE"
+          Get-Content devices.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 25
+          cmd /c "cd pkg && aidevgen.exe --dothemath --json < NUL > ..\plan.log 2>&1"
+          "the launcher's plan ended with code $LASTEXITCODE"
+          python recipe\tools\show-plan.py plan.log
+
+      - name: Pack
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "aidevgen-$env:VERSION-windows-x64-openvino-UNTESTED.zip"
+          7z a $zip .\pkg\* | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "packing failed" }
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-x64-openvino.txt
 
@@ -1733,7 +1977,7 @@ jobs:
       - name: Result line
         if: ${{ always() }}
         run: |
-          "| windows-x64-openvino | OpenVINO library: ${{ steps.engine.outcome }} | launcher: not in this package | library listed: ${{ steps.check.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
+          "| windows-x64-openvino | OpenVINO library: ${{ steps.engine.outcome }} | engine and launcher: ${{ steps.wrap.outcome }} (the release package) | with the library, no such card here: ${{ steps.withcard.outcome }} | library listed: ${{ steps.check.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
 
   # ------------------------------------------------------------------ Android ARM64, processor only
   # Cross-compiled with the Android NDK: compiled and looked at, never run here.
@@ -1747,6 +1991,7 @@ jobs:
       ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
     outputs:
       engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
       check: ${{ steps.check.outcome }}
     steps:
       - name: Get the source
@@ -1761,6 +2006,9 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Add the launcher's code for this system (version 1.2.6 has it for Windows and Linux only)
+        run: git apply --verbose recipe/patches/launcher-mac-android.patch || patch -p1 < recipe/patches/launcher-mac-android.patch
 
       - name: Make room on the disk
         run: |
@@ -1801,13 +2049,17 @@ jobs:
           cmake --build build --target $ENGINE_TARGETS -j $(nproc)
           df -h /
 
+      - name: Compile the launcher
+        id: launcher
+        run: cmake --build build --target aidevgen-launcher -j $(nproc)
+
       - name: Are the files there, and for ARM64
         id: check
         run: |
           cd build/bin
           ls -l
           ls libggml-cpu-android_*.so
-          for f in $ENGINE_TARGETS *.so; do
+          for f in $ENGINE_TARGETS aidevgen *.so; do
             kind=$(file -bL "$f")
             case "$kind" in
               *"ARM aarch64"*) ;;
@@ -1821,7 +2073,7 @@ jobs:
           cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
-          tar -czf "aidevgen-${VERSION}-android-arm64-ENGINE-ONLY-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-android-arm64-UNTESTED.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-android-arm64.txt
 
       - name: Keep the files
@@ -1836,7 +2088,7 @@ jobs:
       - name: Result line
         if: ${{ always() }}
         run: |
-          echo "| android-arm64 | engine: ${{ steps.engine.outcome }} | launcher: none for Android | files for ARM64: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| android-arm64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | files for ARM64: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
 
   # ------------------------------------------------------------------ Android ARM64 with OpenCL (Snapdragon graphics)
   # Cross-compiled inside the Snapdragon toolchain image: compiled and looked at, never run here.
@@ -1853,6 +2105,7 @@ jobs:
       ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
     outputs:
       engine: ${{ steps.engine.outcome }}
+      launcher: ${{ steps.launcher.outcome }}
       check: ${{ steps.check.outcome }}
     steps:
       - name: Get the source
@@ -1867,6 +2120,9 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Add the launcher's code for this system (version 1.2.6 has it for Windows and Linux only)
+        run: git apply --verbose recipe/patches/launcher-mac-android.patch || patch -p1 < recipe/patches/launcher-mac-android.patch
 
       - name: Tools
         run: |
@@ -1888,13 +2144,17 @@ jobs:
           cmake --build build --target $ENGINE_TARGETS -j $(nproc)
           df -h /
 
+      - name: Compile the launcher
+        id: launcher
+        run: cmake --build build --target aidevgen-launcher -j $(nproc)
+
       - name: Are the files and the OpenCL library there, and for ARM64
         id: check
         run: |
           cd build/bin
           ls -l
           test -f libggml-opencl.so
-          for f in $ENGINE_TARGETS *.so; do
+          for f in $ENGINE_TARGETS aidevgen *.so; do
             kind=$(file -bL "$f")
             case "$kind" in
               *"ARM aarch64"*) ;;
@@ -1908,7 +2168,7 @@ jobs:
           cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
-          tar -czf "aidevgen-${VERSION}-android-arm64-opencl-ENGINE-ONLY-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-android-arm64-opencl-UNTESTED.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-android-arm64-opencl.txt
 
       - name: Keep the files
@@ -1923,7 +2183,7 @@ jobs:
       - name: Result line
         if: ${{ always() }}
         run: |
-          echo "| android-arm64-opencl | engine: ${{ steps.engine.outcome }} | launcher: none for Android | files for ARM64: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| android-arm64-opencl | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | files for ARM64: ${{ steps.check.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
 
   # ------------------------------------------------------------------ Linux on ARM with OpenCL (Snapdragon graphics)
   # Cross-compiled on x64 inside the Snapdragon toolchain image: compiled and looked at, never run here.

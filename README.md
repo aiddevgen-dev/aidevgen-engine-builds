@@ -1,6 +1,7 @@
 # aidevgen engine: builds for more devices
 
-This repository holds one build recipe and two small files that go into every package it makes.
+This repository holds one build recipe, two small files that go into every package it makes, and the
+launcher's code for Mac and Android (a patch on top of the release source).
 The recipe takes the aidevgen engine source at a release tag and compiles it on GitHub's machines
 for devices that the two tested release packages (Windows x64 and Linux x64) do not cover.
 
@@ -26,32 +27,36 @@ A build reaches "Tested" only through a report from a person who has the device.
 |---|---|---|
 | `linux-arm64` | Linux on ARM processors | engine and launcher |
 | `windows-arm64` | Windows on ARM processors (Snapdragon X class) | engine and launcher |
-| `macos-arm64` | Mac with an Apple processor, with Metal | engine only |
-| `macos-x64` | Mac with an Intel processor, processor only | engine only |
+| `macos-arm64` | Mac with an Apple processor (M1 and later), with Metal | engine and launcher |
+| `macos-x64` | Mac with an Intel processor, processor only | engine and launcher |
 | `linux-x64-rocm` | Linux x64 with an AMD card through ROCm | engine, launcher, AMD card library |
-| `windows-x64-rocm` | Windows x64 with an AMD card through ROCm | card library only, to add to the Windows x64 package |
+| `windows-x64-rocm` | Windows x64 with an AMD card through ROCm | engine, launcher, AMD card library |
 | `linux-arm64-cuda` | Linux on ARM with an NVIDIA card | engine, launcher, NVIDIA card library |
 | `linux-arm64-vulkan` | Linux on ARM with Vulkan graphics | engine, launcher, Vulkan library |
 | `windows-arm64-vulkan` | Windows on ARM with Vulkan graphics | engine, launcher, Vulkan library |
 | `linux-x64-sycl` | Linux x64 with an Intel card through SYCL | engine, launcher, Intel card library |
-| `windows-x64-sycl` | Windows x64 with an Intel card through SYCL | card library only, to add to the Windows x64 package |
+| `windows-x64-sycl` | Windows x64 with an Intel card through SYCL | engine, launcher, Intel card library |
 | `linux-x64-openvino` | Linux x64 with OpenVINO | engine, launcher, OpenVINO library |
-| `windows-x64-openvino` | Windows x64 with OpenVINO | library only, to add to the Windows x64 package |
-| `android-arm64` | Android on ARM processors | engine only |
-| `android-arm64-opencl` | Android with Adreno graphics through OpenCL | engine only |
+| `windows-x64-openvino` | Windows x64 with OpenVINO | engine, launcher, OpenVINO library |
+| `android-arm64` | Android on ARM processors | engine and launcher |
+| `android-arm64-opencl` | Android with Adreno graphics through OpenCL | engine and launcher |
 | `linux-arm64-opencl` | Linux on ARM with Adreno graphics through OpenCL | engine, launcher, OpenCL library |
 | `windows-arm64-opencl` | Windows on ARM with Adreno graphics through OpenCL | engine, launcher, OpenCL library |
 | `linux-s390x` | Linux on IBM Z | engine and launcher |
 | `linux-ppc64le` | Linux on POWER | engine and launcher |
 | `linux-riscv64` | Linux on RISC-V | engine and launcher |
 | `linux-loongarch64` | Linux on LoongArch | engine and launcher |
-| `ios-xcframework` | iPhone and iPad: a framework for app makers | library only |
+| `ios-xcframework` | iPhone and iPad: a framework for app makers | library only (an app there cannot start separate programs) |
 
-Where a row says "and launcher" and the launcher did not compile for that device, the package still
-holds the engine; the run's table says which parts were made.
+Every package holds the engine and the launcher together; the iPhone library is the one exception.
+In the three Windows x64 rows the engine and the launcher are the released Windows x64 package of the
+same version, taken as it is without its NVIDIA files, with the card library added.
 
 ## Limits of version 1.2.6 in these builds
 
+- Version 1.2.6 has launcher code for Windows and Linux only. For Mac and Android the missing code is in
+  [`patches/`](patches/) and is added when the package is made. It is new, and on a Mac the launcher
+  plans for the processor only.
 - The launcher (`aidevgen`) of version 1.2.6 picks NVIDIA (CUDA) and Vulkan cards. With an AMD ROCm,
   Intel SYCL or OpenVINO library the card is used by starting `llama-server` yourself; each of those
   packages has a text file that says how. The same holds for Metal and OpenCL: start `llama-server`
