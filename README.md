@@ -76,3 +76,18 @@ separated by spaces. The files stay on the run's page for 7 days. Nothing is att
 
 Open an issue with the name of the package, the device, and what happened (it works, or the message
 it prints): https://github.com/aiddevgen-dev/aidevgen-engine/issues
+
+## License
+
+**AIDevGen License.** The files in this repository and every package the recipe makes come under the
+same license as the aidevgen engine. Its text is in the engine repository
+([`LICENSE`](https://github.com/aiddevgen-dev/aidevgen-engine/blob/main/LICENSE)) and inside every
+package (`LICENSE`, `NOTICE`, `licenses/`).
+
+- **Free use.** Personal use, research and evaluation are free, and so is commercial use by an
+  organization whose annual revenue is USD 100,000 or less. One condition: display
+  "Powered by AIDevGen" in products or distributions that use it.
+- **Commercial license required.** An organization whose annual revenue is above USD 100,000 needs a
+  commercial license from AIDevGen before it uses these builds commercially. Registering or sending
+  a message is not a license. Request a commercial license at
+  [aidevgen.org/getintouch](https://aidevgen.org/getintouch/) or hello@aidevgen.org.

@@ -779,7 +779,7 @@ jobs:
           }
           Copy-Item LICENSE out
           @"
-          aidevgen engine $env:VERSION: card library for AMD cards (ROCm $env:ROCM_VERSION), Windows x64. UNTESTED.
+          aidevgen engine $($env:VERSION): card library for AMD cards (ROCm $env:ROCM_VERSION), Windows x64. UNTESTED.
           Built for these card chips only: $env:ROCM_TARGETS
 
           In this zip: the Windows x64 package of this version as released (engine and launcher), without its
@@ -796,7 +796,7 @@ jobs:
 
           Files that ggml-hip.dll asks for:
           "@ | Set-Content out\NEEDS-ROCM.txt
-          Get-Content imports.txt | Add-Content out\NEEDS-ROCM.txt
+          Get-Content imports.txt | Where-Object { $_ -match '\.dll\s*$' } | Add-Content out\NEEDS-ROCM.txt
 
       - name: Put the released Windows x64 package around the library (engine and launcher)
         id: wrap
@@ -819,7 +819,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "unpacking failed" }
           Remove-Item base.zip
           # the NVIDIA part is left out: this package is for another card maker, and is 1 GB smaller without it
-          Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll -ErrorAction SilentlyContinue
+          Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll, pkg\cudart64_12.dll -ErrorAction SilentlyContinue
+          # its own file list names the files taken out above, and its NVIDIA notice has nothing left to speak of
+          Remove-Item pkg\SHA256SUMS.txt, pkg\licenses\NOTICE-NVIDIA-CUDA.txt -ErrorAction SilentlyContinue
           Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt pkg\ -Force
           # processor check of the package on this machine before the card library goes in (tiny model)
           Invoke-WebRequest $env:TINY_MODEL_URL -OutFile tiny.gguf
@@ -841,10 +843,11 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
         run: |
-          cmd /c ".\pkg\llama-server.exe --list-devices > devices.log 2>&1"
+          Copy-Item pkg try -Recurse
+          cmd /c ".\try\llama-server.exe --list-devices > devices.log 2>&1"
           "llama-server --list-devices ended with code $LASTEXITCODE"
           Get-Content devices.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 25
-          cmd /c "cd pkg && aidevgen.exe --dothemath --json < NUL > ..\plan.log 2>&1"
+          cmd /c "cd try && aidevgen.exe --dothemath --json < NUL > ..\plan.log 2>&1"
           "the launcher's plan ended with code $LASTEXITCODE"
           python recipe\tools\show-plan.py plan.log
 
@@ -853,6 +856,10 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $zip = "aidevgen-$env:VERSION-windows-x64-rocm-UNTESTED.zip"
+          if (Test-Path pkg\aidevgen-log.txt) { throw "a log of this build machine is in the package" }
+          foreach ($name in "ggml-cuda.dll", "cublas64_12.dll", "cublasLt64_12.dll", "cudart64_12.dll") {
+            if (Test-Path "pkg\$name") { throw "an NVIDIA file is still in the package: $name" }
+          }
           7z a $zip .\pkg\* | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "packing failed" }
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-x64-rocm.txt
@@ -967,6 +974,15 @@ jobs:
           cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -r licenses build/bin/licenses
+          cat > build/bin/licenses/NOTICE-NVIDIA-CUDA.txt <<EOF
+          This package holds three run-time files of the NVIDIA CUDA Toolkit, unchanged, as they came with
+          the CUDA Toolkit used to build it: libcudart.so.13, libcublas.so.13, libcublasLt.so.13.
+
+          They are passed on under the NVIDIA CUDA Toolkit End User License Agreement (EULA), under its terms
+          for passing on the toolkit's run-time libraries as part of a software application, and stay subject
+          to it. The current EULA text: https://docs.nvidia.com/cuda/eula/index.html
+          NVIDIA is not the distributor of the aidevgen engine and is not responsible for it.
+          EOF
           cat > build/bin/NEEDS-CUDA.txt <<EOF
           aidevgen engine ${VERSION} for Linux on ARM with an NVIDIA card. UNTESTED.
           Built on Ubuntu 24.04 with CUDA 13.5. Older Linux systems may not start these programs.
@@ -1227,7 +1243,7 @@ jobs:
 
           Files that ggml-vulkan.dll asks for:
           "@ | Set-Content build\bin\Release\NEEDS-VULKAN.txt
-          Get-Content imports.txt | Add-Content build\bin\Release\NEEDS-VULKAN.txt
+          Get-Content imports.txt | Where-Object { $_ -match '\.dll\s*$' } | Add-Content build\bin\Release\NEEDS-VULKAN.txt
           $zip = "aidevgen-$env:VERSION-windows-arm64-vulkan-UNTESTED.zip"
           7z a -snl $zip .\build\bin\Release\*
           if ($LASTEXITCODE -ne 0) { throw "packing failed" }
@@ -1575,7 +1591,7 @@ jobs:
 
           Files that ggml-sycl.dll asks for:
           EOF
-          cat imports.txt >> out/NEEDS-SYCL.txt
+          grep -i -E '\.dll[[:space:]]*$' imports.txt >> out/NEEDS-SYCL.txt
 
       - name: Put the released Windows x64 package around the library (engine and launcher)
         id: wrap
@@ -1598,7 +1614,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "unpacking failed" }
           Remove-Item base.zip
           # the NVIDIA part is left out: this package is for another card maker, and is 1 GB smaller without it
-          Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll -ErrorAction SilentlyContinue
+          Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll, pkg\cudart64_12.dll -ErrorAction SilentlyContinue
+          # its own file list names the files taken out above, and its NVIDIA notice has nothing left to speak of
+          Remove-Item pkg\SHA256SUMS.txt, pkg\licenses\NOTICE-NVIDIA-CUDA.txt -ErrorAction SilentlyContinue
           Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt pkg\ -Force
           # processor check of the package on this machine before the card library goes in (tiny model)
           Invoke-WebRequest $env:TINY_MODEL_URL -OutFile tiny.gguf
@@ -1620,10 +1638,11 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
         run: |
-          cmd /c ".\pkg\llama-server.exe --list-devices > devices.log 2>&1"
+          Copy-Item pkg try -Recurse
+          cmd /c ".\try\llama-server.exe --list-devices > devices.log 2>&1"
           "llama-server --list-devices ended with code $LASTEXITCODE"
           Get-Content devices.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 25
-          cmd /c "cd pkg && aidevgen.exe --dothemath --json < NUL > ..\plan.log 2>&1"
+          cmd /c "cd try && aidevgen.exe --dothemath --json < NUL > ..\plan.log 2>&1"
           "the launcher's plan ended with code $LASTEXITCODE"
           python recipe\tools\show-plan.py plan.log
 
@@ -1632,6 +1651,10 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $zip = "aidevgen-$env:VERSION-windows-x64-sycl-UNTESTED.zip"
+          if (Test-Path pkg\aidevgen-log.txt) { throw "a log of this build machine is in the package" }
+          foreach ($name in "ggml-cuda.dll", "cublas64_12.dll", "cublasLt64_12.dll", "cudart64_12.dll") {
+            if (Test-Path "pkg\$name") { throw "an NVIDIA file is still in the package: $name" }
+          }
           7z a $zip .\pkg\* | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "packing failed" }
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-x64-sycl.txt
@@ -1889,13 +1912,13 @@ jobs:
           Copy-Item build\bin\Release\ggml-openvino.dll out
           Copy-Item (Join-Path $ov 'runtime\bin\intel64\Release\*.dll') out
           Copy-Item (Join-Path $ov 'runtime\bin\intel64\Release\cache.json') out
-          Copy-Item (Join-Path $ov 'runtime\3rdparty\tbb\bin\tbb*.dll') out
+          Get-ChildItem (Join-Path $ov 'runtime\3rdparty\tbb\bin') -Filter 'tbb*.dll' | Where-Object { $_.Name -notmatch '_debug' } | Copy-Item -Destination out
           if (Test-Path build\bin\Release\OpenCL.dll) { Copy-Item build\bin\Release\OpenCL.dll out }
           New-Item -ItemType Directory -Force out\openvino-licensing | Out-Null
           Copy-Item (Join-Path $ov 'docs\licensing\*') out\openvino-licensing -Recurse -Force
           Copy-Item LICENSE out
           @"
-          aidevgen engine $env:VERSION: OpenVINO $env:OPENVINO_VERSION_MAJOR library, Windows x64. UNTESTED.
+          aidevgen engine $($env:VERSION): OpenVINO $env:OPENVINO_VERSION_MAJOR library, Windows x64. UNTESTED.
 
           In this zip: the Windows x64 package of this version as released (engine and launcher), without its
           NVIDIA files, and this card library added to it.
@@ -1912,7 +1935,7 @@ jobs:
 
           Files that ggml-openvino.dll asks for:
           "@ | Set-Content out\NEEDS-OPENVINO.txt
-          Get-Content imports.txt | Add-Content out\NEEDS-OPENVINO.txt
+          Get-Content imports.txt | Where-Object { $_ -match '\.dll\s*$' } | Add-Content out\NEEDS-OPENVINO.txt
 
       - name: Put the released Windows x64 package around the library (engine and launcher)
         id: wrap
@@ -1935,7 +1958,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "unpacking failed" }
           Remove-Item base.zip
           # the NVIDIA part is left out: this package is for another card maker, and is 1 GB smaller without it
-          Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll -ErrorAction SilentlyContinue
+          Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll, pkg\cudart64_12.dll -ErrorAction SilentlyContinue
+          # its own file list names the files taken out above, and its NVIDIA notice has nothing left to speak of
+          Remove-Item pkg\SHA256SUMS.txt, pkg\licenses\NOTICE-NVIDIA-CUDA.txt -ErrorAction SilentlyContinue
           Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt pkg\ -Force
           # processor check of the package on this machine before the card library goes in (tiny model)
           Invoke-WebRequest $env:TINY_MODEL_URL -OutFile tiny.gguf
@@ -1957,10 +1982,11 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
         run: |
-          cmd /c ".\pkg\llama-server.exe --list-devices > devices.log 2>&1"
+          Copy-Item pkg try -Recurse
+          cmd /c ".\try\llama-server.exe --list-devices > devices.log 2>&1"
           "llama-server --list-devices ended with code $LASTEXITCODE"
           Get-Content devices.log | Where-Object { $_ -notmatch '^\||per second|t/s' } | Select-Object -Last 25
-          cmd /c "cd pkg && aidevgen.exe --dothemath --json < NUL > ..\plan.log 2>&1"
+          cmd /c "cd try && aidevgen.exe --dothemath --json < NUL > ..\plan.log 2>&1"
           "the launcher's plan ended with code $LASTEXITCODE"
           python recipe\tools\show-plan.py plan.log
 
@@ -1969,6 +1995,10 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $zip = "aidevgen-$env:VERSION-windows-x64-openvino-UNTESTED.zip"
+          if (Test-Path pkg\aidevgen-log.txt) { throw "a log of this build machine is in the package" }
+          foreach ($name in "ggml-cuda.dll", "cublas64_12.dll", "cublasLt64_12.dll", "cudart64_12.dll") {
+            if (Test-Path "pkg\$name") { throw "an NVIDIA file is still in the package: $name" }
+          }
           7z a $zip .\pkg\* | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "packing failed" }
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-x64-openvino.txt
