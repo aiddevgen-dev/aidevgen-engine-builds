@@ -1,7 +1,8 @@
 # aidevgen engine: builds for more devices, made on GitHub's machines.
 #
 # What it does: takes the aidevgen engine source at one tag, adds the source changes of the version being tried
-# (one file in patches/; version 1.2.7 = tag v1.2.6 + patches/v1.2.7.patch), compiles it for one device family
+# (one file in patches/, only while a version is tried before its release; 1.2.7 is released, so its tag is
+# built as it is), compiles it for one device family
 # per job on a standard GitHub machine, runs a small self-check where that machine can run the result, and keeps the files
 # on the run's page for 7 days. It attaches nothing to a release and uses no secret.
 #
@@ -26,11 +27,11 @@ on:
       source_ref:
         description: 'Tag or commit to build'
         required: true
-        default: 'v1.2.6'
+        default: 'v1.2.7'
       source_patch:
         description: 'Source changes on top of the tag: a file in patches/ (empty = the tag as it is)'
         required: false
-        default: 'v1.2.7.patch'
+        default: ''
       version:
         description: 'Version text compiled into the programs'
         required: true

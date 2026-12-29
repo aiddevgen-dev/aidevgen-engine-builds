@@ -55,8 +55,9 @@ same version, taken as it is without its NVIDIA files, with the card library add
 
 ## Version 1.2.7 in these builds
 
-This branch tries version 1.2.7 before its release: the source is the tag `v1.2.6` plus
-[`patches/v1.2.7.patch`](patches/v1.2.7.patch).
+Version 1.2.7 is released, and this branch builds its tag `v1.2.7` as it is. Before the release the
+same source was built as the tag `v1.2.6` plus [`patches/v1.2.7.patch`](patches/v1.2.7.patch); that
+file is kept for the record and is not applied any more.
 
 - The launcher's code for Mac and Android is part of the source from version 1.2.7 on. It is new and
   has not run on a real device.
