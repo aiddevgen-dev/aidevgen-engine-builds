@@ -1,7 +1,8 @@
 # aidevgen engine: builds for more devices, made on GitHub's machines.
 #
-# What it does: takes the aidevgen engine source at one tag, compiles it for one device family per job on a
-# standard GitHub machine, runs a small self-check where that machine can run the result, and keeps the files
+# What it does: takes the aidevgen engine source at one tag, adds the source changes of the version being tried
+# (one file in patches/; version 1.2.7 = tag v1.2.6 + patches/v1.2.7.patch), compiles it for one device family
+# per job on a standard GitHub machine, runs a small self-check where that machine can run the result, and keeps the files
 # on the run's page for 7 days. It attaches nothing to a release and uses no secret.
 #
 # Every file made here has UNTESTED in its name. It was compiled, and at most started once on a GitHub machine
@@ -26,10 +27,14 @@ on:
         description: 'Tag or commit to build'
         required: true
         default: 'v1.2.6'
+      source_patch:
+        description: 'Source changes on top of the tag: a file in patches/ (empty = the tag as it is)'
+        required: false
+        default: 'v1.2.7.patch'
       version:
         description: 'Version text compiled into the programs'
         required: true
-        default: '1.2.6'
+        default: '1.2.7'
       builds:
         description: 'all, or job names separated by spaces'
         required: true
@@ -72,10 +77,6 @@ jobs:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-arm64 ') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
-    env:
-      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
-      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
-      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
     outputs:
       engine: ${{ steps.engine.outcome }}
       launcher: ${{ steps.launcher.outcome }}
@@ -93,6 +94,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Tools
         run: |
@@ -168,10 +176,6 @@ jobs:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' windows-arm64 ') }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 150
-    env:
-      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
-      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
-      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
     outputs:
       engine: ${{ steps.engine.outcome }}
       launcher: ${{ steps.launcher.outcome }}
@@ -188,6 +192,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Tools
         run: |
@@ -305,11 +316,6 @@ jobs:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' macos-arm64 ') }}
     runs-on: ${{ inputs.mac_machine }}
     timeout-minutes: 120
-    env:
-      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
-      # Version 1.2.6 asks a Linux-only question about free memory. The compiler is given a value that means "not known"; no file is changed.
-      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
-      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0 -D_SC_AVPHYS_PAGES=-1
     outputs:
       engine: ${{ steps.engine.outcome }}
       launcher: ${{ steps.launcher.outcome }}
@@ -328,8 +334,12 @@ jobs:
           path: recipe
           fetch-depth: 1
 
-      - name: Add the launcher's code for this system (version 1.2.6 has it for Windows and Linux only)
-        run: git apply --verbose recipe/patches/launcher-mac-android.patch || patch -p1 < recipe/patches/launcher-mac-android.patch
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Compile the engine
         id: engine
@@ -445,9 +455,6 @@ jobs:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' macos-x64 ') }}
     runs-on: macos-15-intel
     timeout-minutes: 120
-    env:
-      # Version 1.2.6 asks a Linux-only question about free memory. The compiler is given a value that means "not known"; no file is changed.
-      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -D_SC_AVPHYS_PAGES=-1
     outputs:
       engine: ${{ steps.engine.outcome }}
       launcher: ${{ steps.launcher.outcome }}
@@ -466,8 +473,12 @@ jobs:
           path: recipe
           fetch-depth: 1
 
-      - name: Add the launcher's code for this system (version 1.2.6 has it for Windows and Linux only)
-        run: git apply --verbose recipe/patches/launcher-mac-android.patch || patch -p1 < recipe/patches/launcher-mac-android.patch
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Compile the engine
         id: engine
@@ -574,6 +585,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Disk space before
         run: df -h /
@@ -710,6 +728,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Disk space before the kit
         shell: bash
@@ -901,10 +926,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
-      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
-      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
     outputs:
       engine: ${{ steps.engine.outcome }}
       launcher: ${{ steps.launcher.outcome }}
@@ -927,6 +948,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Let git read the source folder
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -1028,10 +1056,6 @@ jobs:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' linux-arm64-vulkan ') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
-    env:
-      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
-      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
-      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
     outputs:
       engine: ${{ steps.engine.outcome }}
       launcher: ${{ steps.launcher.outcome }}
@@ -1049,6 +1073,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Tools
         run: |
@@ -1147,9 +1178,6 @@ jobs:
     runs-on: windows-2025-vs2026
     timeout-minutes: 180
     env:
-      # Version 1.2.6 has no ARM name for one processor function. The compiler is given the name; no file is changed.
-      CFLAGS: -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
-      CXXFLAGS: -DAIDEVGEN_VERSION_RAW=${{ inputs.version }} -Dggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
       VULKAN_VERSION: 1.4.357.0
     outputs:
       engine: ${{ steps.engine.outcome }}
@@ -1167,6 +1195,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Vulkan kit
         run: |
@@ -1334,6 +1369,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Disk space before making room
         run: df -h /
@@ -1503,6 +1545,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Disk space before the kit
         shell: bash
@@ -1695,6 +1744,13 @@ jobs:
           path: recipe
           fetch-depth: 1
 
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
+
       - name: Disk space before making room
         run: df -h /
 
@@ -1850,6 +1906,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Disk space before the kit
         shell: bash
@@ -2026,8 +2089,6 @@ jobs:
     timeout-minutes: 150
     env:
       NDK_VERSION: "29.0.14206865"
-      # One processor function has no ARM name in this source. The compiler is given the name; no file is changed.
-      ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
     outputs:
       engine: ${{ steps.engine.outcome }}
       launcher: ${{ steps.launcher.outcome }}
@@ -2046,8 +2107,12 @@ jobs:
           path: recipe
           fetch-depth: 1
 
-      - name: Add the launcher's code for this system (version 1.2.6 has it for Windows and Linux only)
-        run: git apply --verbose recipe/patches/launcher-mac-android.patch || patch -p1 < recipe/patches/launcher-mac-android.patch
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Make room on the disk
         run: |
@@ -2076,7 +2141,7 @@ jobs:
         id: engine
         run: |
           # the Android toolchain file ignores CXXFLAGS, so the compiler settings go in through this file
-          echo "add_compile_definitions(AIDEVGEN_VERSION_RAW=${VERSION} ${ARM_NAME})" > "$RUNNER_TEMP/extra.cmake"
+          echo "add_compile_definitions(AIDEVGEN_VERSION_RAW=${VERSION})" > "$RUNNER_TEMP/extra.cmake"
           cmake -B build $COMMON \
             -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK}/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
@@ -2141,9 +2206,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      # One processor function has no ARM name in this source. The compiler is given the name; no file is changed.
-      ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
     outputs:
       engine: ${{ steps.engine.outcome }}
       launcher: ${{ steps.launcher.outcome }}
@@ -2162,8 +2224,12 @@ jobs:
           path: recipe
           fetch-depth: 1
 
-      - name: Add the launcher's code for this system (version 1.2.6 has it for Windows and Linux only)
-        run: git apply --verbose recipe/patches/launcher-mac-android.patch || patch -p1 < recipe/patches/launcher-mac-android.patch
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Tools
         run: |
@@ -2176,7 +2242,7 @@ jobs:
         run: |
           cp docs/backend/snapdragon/CMakeUserPresets.json .
           # the preset sets its own compiler flags, so the extra settings go in through this file
-          echo "add_compile_definitions(AIDEVGEN_VERSION_RAW=${VERSION} ${ARM_NAME})" > "$RUNNER_TEMP/extra.cmake"
+          echo "add_compile_definitions(AIDEVGEN_VERSION_RAW=${VERSION})" > "$RUNNER_TEMP/extra.cmake"
           cmake --preset arm64-android-snapdragon-release -B build $COMMON \
             -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/extra.cmake" \
             -DGGML_NATIVE=OFF -DGGML_HEXAGON=OFF -DGGML_OPENCL=ON -DGGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=OFF \
@@ -2238,9 +2304,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      # One processor function has no ARM name in this source. The compiler is given the name; no file is changed.
-      ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
     outputs:
       engine: ${{ steps.engine.outcome }}
       launcher: ${{ steps.launcher.outcome }}
@@ -2259,6 +2322,13 @@ jobs:
           path: recipe
           fetch-depth: 1
 
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
+
       - name: Tools
         run: |
           df -h /
@@ -2270,7 +2340,7 @@ jobs:
         run: |
           cp docs/backend/snapdragon/CMakeUserPresets.json .
           # the preset sets its own compiler flags, so the extra settings go in through this file
-          echo "add_compile_definitions(AIDEVGEN_VERSION_RAW=${VERSION} ${ARM_NAME})" > "$RUNNER_TEMP/extra.cmake"
+          echo "add_compile_definitions(AIDEVGEN_VERSION_RAW=${VERSION})" > "$RUNNER_TEMP/extra.cmake"
           cmake --preset arm64-linux-snapdragon-release -B build $COMMON \
             -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/extra.cmake" \
             -DGGML_NATIVE=OFF -DGGML_HEXAGON=OFF -DGGML_OPENCL=ON \
@@ -2330,8 +2400,6 @@ jobs:
     timeout-minutes: 150
     env:
       OPENCL_TAG: v2026.05.29
-      # One processor function has no ARM name in this source. The compiler is given the name; no file is changed.
-      ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
     outputs:
       engine: ${{ steps.engine.outcome }}
       launcher: ${{ steps.launcher.outcome }}
@@ -2350,13 +2418,20 @@ jobs:
           path: recipe
           fetch-depth: 1
 
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
+
       - name: Tools
         run: |
           choco install ninja -y
           choco install llvm --version=22.1.8 -y
           echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
           $temp = $env:RUNNER_TEMP -replace '\\', '/'
-          "add_compile_definitions(AIDEVGEN_VERSION_RAW=$env:VERSION $env:ARM_NAME)" | Set-Content "$temp/extra.cmake"
+          "add_compile_definitions(AIDEVGEN_VERSION_RAW=$env:VERSION)" | Set-Content "$temp/extra.cmake"
           echo "EXTRA_CMAKE=$temp/extra.cmake" >> $env:GITHUB_ENV
           echo "OPENCL_PREFIX=$temp/opencl-arm64" >> $env:GITHUB_ENV
 
@@ -2471,6 +2546,13 @@ jobs:
           path: recipe
           fetch-depth: 1
 
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
+
       - name: Tools
         run: |
           sudo apt-get update
@@ -2554,6 +2636,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Tools
         run: |
@@ -2651,6 +2740,13 @@ jobs:
         with:
           path: recipe
           fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
 
       - name: Tools
         run: |
@@ -2766,6 +2862,13 @@ jobs:
           path: recipe
           fetch-depth: 1
 
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
+
       - name: Compile the engine
         id: engine
         run: |
@@ -2827,11 +2930,6 @@ jobs:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' ios-xcframework ') }}
     runs-on: ${{ inputs.mac_machine }}
     timeout-minutes: 120
-    env:
-      # Two names this source needs on Apple, given to the compiler from outside; no file is changed.
-      # The second one makes a Linux-only free-memory question answer "not known", which the source allows for.
-      ARM_NAME: ggml_vec_dot_ptq1_s_q8_0_generic=ggml_vec_dot_ptq1_s_q8_0
-      APPLE_NAME: _SC_AVPHYS_PAGES=-1
     outputs:
       engine: ${{ steps.engine.outcome }}
       check: ${{ steps.check.outcome }}
@@ -2843,6 +2941,19 @@ jobs:
           ref: ${{ inputs.source_ref }}
           fetch-depth: 1
 
+      - name: Get the package files
+        uses: actions/checkout@v6
+        with:
+          path: recipe
+          fetch-depth: 1
+
+      - name: Source changes of this version (a file in patches/, on top of the tag)
+        if: ${{ inputs.source_patch != '' }}
+        shell: bash
+        run: |
+          p="recipe/patches/${{ inputs.source_patch }}"
+          git apply --verbose "$p" || patch -p1 < "$p"
+
       - name: Choose Xcode
         run: |
           # the Xcode the source's own recipe uses, where the machine has it; else the machine's own
@@ -2853,8 +2964,8 @@ jobs:
         id: engine
         run: |
           # the build script sets its own compiler flags, so the extra settings go in through this file
-          printf 'GCC_PREPROCESSOR_DEFINITIONS = $(inherited) %s %s AIDEVGEN_VERSION_RAW=%s\n' \
-            "$ARM_NAME" "$APPLE_NAME" "$VERSION" > "$RUNNER_TEMP/extra.xcconfig"
+          printf 'GCC_PREPROCESSOR_DEFINITIONS = $(inherited) AIDEVGEN_VERSION_RAW=%s\n' \
+            "$VERSION" > "$RUNNER_TEMP/extra.xcconfig"
           XCODE_XCCONFIG_FILE="$RUNNER_TEMP/extra.xcconfig" ./build-xcframework.sh ios-device
 
       - name: Is the library there, and for iPhone processors

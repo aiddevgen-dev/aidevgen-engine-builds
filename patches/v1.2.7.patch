@@ -1,0 +1,649 @@
+diff --git a/common/aidev-model-formats.inc b/common/aidev-model-formats.inc
+new file mode 100644
+index 00000000..5620f5b3
+--- /dev/null
++++ b/common/aidev-model-formats.inc
+@@ -0,0 +1,13 @@
++// aidevgen v1.2.7: the weight formats of each model's experts, read from the headers of the published files
++// (a header-only read: the weights are never loaded). one row per model, same ids as aidev-models.inc.
++//   experts        the formats of the experts of the 40 layers, most used first
++//   guess_experts  the formats of the guessing layer's experts (the same with the helper file: it is a K format too)
++// read by common/aidev-plan-tables.cpp (card_cannot_run): a card library that cannot compute one of these formats
++// on the card does not get this model; it runs on the processor there. a model without a row is offered on CUDA
++// and Vulkan only, as before v1.2.7.
++// AIDEV_MODEL_FORMATS(id, experts, guess_experts)
++AIDEV_MODEL_FORMATS(mango, "Q4_K,Q5_K,IQ4_XS,Q6_K", "Q5_K")
++AIDEV_MODEL_FORMATS(cherry, "Q3_K,Q4_K,IQ3_S,Q5_K", "Q5_K")
++AIDEV_MODEL_FORMATS(kiwi, "IQ1_S,IQ2_XXS,IQ1_M,IQ2_XS", "Q4_K")
++AIDEV_MODEL_FORMATS(durian, "IQ3_S,IQ4_XS,IQ2_S,IQ2_XXS,IQ2_XS,IQ3_XXS,IQ1_M", "Q4_K")
++AIDEV_MODEL_FORMATS(ternberry, "PTQ1_S", "Q4_K")
+diff --git a/common/aidev-plan-tables.cpp b/common/aidev-plan-tables.cpp
+index 1d9c2baf..62b35d81 100644
+--- a/common/aidev-plan-tables.cpp
++++ b/common/aidev-plan-tables.cpp
+@@ -240,4 +240,140 @@ std::string chat_gb_text(int tokens, int chats, int chat_bits, bool on_card) {
+     return gb_text((int64_t) chat_memory_mib(tokens, chat_bits, on_card) * (chats < 1 ? 1 : chats));
+ }
+ 
++//
++// v1.2.7: the card libraries
++//
++
++// in the order aidevgen prefers them where a PC has cards of several: the two that v1.2.6 planned first, then the
++// libraries of the card makers, OpenVINO last (it is planned only when asked for by name)
++const std::vector<std::string> & libraries() {
++    static const std::vector<std::string> v = { "CUDA", "Vulkan", "ROCm", "SYCL", "Metal", "OpenCL", "OpenVINO" };
++    return v;
++}
++
++static std::string lower_ascii(std::string s) {
++    for (char & c : s) {
++        c = c >= 'A' && c <= 'Z' ? (char) (c - 'A' + 'a') : c;
++    }
++    return s;
++}
++
++std::string library_option(const std::string & backend) {
++    for (const auto & l : libraries()) {
++        if (l == backend) {
++            return lower_ascii(l);
++        }
++    }
++    return "";
++}
++
++std::string library_of_option(const std::string & typed) {
++    const std::string t = lower_ascii(typed);
++    for (const auto & l : libraries()) {
++        if (lower_ascii(l) == t) {
++            return l;
++        }
++    }
++    return "";
++}
++
++namespace {
++
++struct model_formats {
++    const char * id;
++    const char * experts;
++    const char * guess_experts;
++};
++const model_formats MODEL_FORMATS[] = {
++#define AIDEV_MODEL_FORMATS(id_, experts_, guess_) { #id_, experts_, guess_ },
++#include "aidev-model-formats.inc"
++#undef AIDEV_MODEL_FORMATS
++};
++
++// the formats of experts that each library computes on the card. sources: the library's own document in docs/backend
++// (OPENCL.md "DataType Supports", column MoE; OPENVINO.md "Supported Model Precisions") and, for Metal and SYCL, the
++// formats their source names. none of it was run by us on such a card: these setups are marked untested
++const char * const K_AND_I_FORMATS = "Q2_K,Q3_K,Q4_K,Q5_K,Q6_K,Q8_0,Q4_0,Q4_1,Q5_0,Q5_1,"
++                                     "IQ1_S,IQ1_M,IQ2_XXS,IQ2_XS,IQ2_S,IQ3_XXS,IQ3_S,IQ4_XS,IQ4_NL";
++const char * const OPENCL_NEW_CHIP_FORMATS = "Q4_0,Q8_0,Q4_1,Q5_0,Q5_1,Q4_K,Q5_K,Q6_K,IQ1_M,IQ4_XS,IQ2_XXS,IQ2_XS,IQ2_S,IQ3_XXS,IQ3_S";
++const char * const OPENVINO_FORMATS = "Q4_0,Q4_1,Q4_K,Q5_0,Q5_1,Q5_K,Q6_K,Q8_0,Q2_0,Q3_K,IQ4_NL,IQ4_XS,IQ3_XXS,IQ3_S";
++
++std::vector<std::string> split_list(const char * list) {
++    std::vector<std::string> v;
++    std::string cur;
++    for (const char * c = list; ; ++c) {
++        if (*c == ',' || *c == 0) {
++            if (!cur.empty()) {
++                v.push_back(cur);
++            }
++            cur.clear();
++            if (*c == 0) {
++                break;
++            }
++        } else {
++            cur += *c;
++        }
++    }
++    return v;
++}
++
++// the first format of `needed` that `known` does not hold; "" = all are there
++std::string first_missing(const char * needed, const char * known) {
++    const std::vector<std::string> have = split_list(known);
++    for (const auto & f : split_list(needed)) {
++        bool found = false;
++        for (const auto & h : have) {
++            found = found || h == f;
++        }
++        if (!found) {
++            return f;
++        }
++    }
++    return "";
++}
++
++} // namespace
++
++std::string card_cannot_run(const card_fact & c, const model_row & m) {
++    if (c.backend == "CUDA" || c.backend == "Vulkan") {
++        return ""; // as v1.2.6 planned them
++    }
++    const model_formats * f = nullptr;
++    for (const auto & row : MODEL_FORMATS) {
++        if (m.id == row.id) {
++            f = &row;
++        }
++    }
++    if (f == nullptr) {
++        return "The weight formats of " + m.name + " are not listed for the " + c.backend + " library, so it runs on the processor here.";
++    }
++    if (c.backend == "ROCm") {
++        return ""; // the NVIDIA code, compiled for AMD cards: every format of it
++    }
++    const char * known = K_AND_I_FORMATS; // Metal, SYCL
++    if (c.backend == "OpenCL") {
++        if (c.chip != "adreno-a8x" && c.chip != "adreno-x") {
++            return "The OpenCL library computes a model of this kind on the card only on Adreno 8xx, X1 and X2 chips, so " + m.name +
++                   " runs on the processor here.";
++        }
++        known = OPENCL_NEW_CHIP_FORMATS;
++    } else if (c.backend == "OpenVINO") {
++        known = OPENVINO_FORMATS;
++    } else if (c.backend != "Metal" && c.backend != "SYCL") {
++        return "The card library " + c.backend + " is not known to this version, so " + m.name + " runs on the processor here.";
++    }
++    std::string missing = first_missing(f->experts, known);
++    if (missing.empty()) {
++        missing = first_missing(f->guess_experts, known);
++    }
++    if (missing.empty()) {
++        return "";
++    }
++    if (missing == "PTQ1_S") {
++        return m.name + "'s weight format is computed on the card only by NVIDIA cards and by AMD cards through ROCm, so it runs on the processor here.";
++    }
++    return "The " + c.backend + " library cannot compute the weight format " + missing + " of " + m.name +
++           "'s experts on the card, so it runs on the processor here.";
++}
++
+ } // namespace aidev_plan
+diff --git a/common/aidev-plan.h b/common/aidev-plan.h
+index 700877b2..f7e31562 100644
+--- a/common/aidev-plan.h
++++ b/common/aidev-plan.h
+@@ -123,8 +123,12 @@ enum class probe_state {
+     timed_out,  // the check hung and was stopped (cards is empty)
+ };
+ 
++// v1.2.7: the card libraries. card_fact::backend and setup::backend hold one of these names; the engine's own name of
++// the device ("MTL0", "GPUOpenCL", "ROCm0" ...) is card_fact::dev_name and goes to "-dev" unchanged
++//   "CUDA" | "Vulkan"                                    as before
++//   "ROCm" | "SYCL" | "Metal" | "OpenCL" | "OpenVINO"   v1.2.7 (AMD's, Intel's, Apple's, Qualcomm's library, Intel's OpenVINO)
+ struct card_fact {
+-    std::string backend;            // "CUDA" | "Vulkan"
++    std::string backend;            // one of the names above
+     std::string dev_name;           // the engine's "-dev" value, e.g. "CUDA0"
+     std::string description;        // e.g. "NVIDIA GeForce RTX 3060"
+     uint64_t    mem_total = 0;      // bytes
+@@ -133,8 +137,18 @@ struct card_fact {
+     int         nvidia_series = 0;  // 10, 16, 20, 30, 40, 50; 0 = not NVIDIA, or not recognised
+     bool        usable = true;      // false: this build cannot use the card (see why_not), it is only listed
+     std::string why_not;            // one plain sentence when usable is false
++    // v1.2.7
++    bool        shared_memory = false; // the card's memory is the PC's RAM: built-in graphics, a Mac's chip, a Snapdragon.
++                                       // mem_total / mem_free are then what the engine says the card may take of the RAM
++    std::string chip;               // OpenCL only: "adreno-a8x" | "adreno-x" | "adreno-old" | "other"; "" for every other library
++    std::string engine_setting;     // OpenVINO only: the value of GGML_OPENVINO_DEVICE that selects this card ("GPU", "GPU.1")
+ };
+ 
++// v1.2.7: true = the kind of card that v1.2.6 planned and that was run with aidevgen: an NVIDIA card through CUDA, or a
++// card with its own memory through Vulkan. every other card is an "untested card type": it is listed and can be started
++// with one choice, and it is never picked by aidevgen itself until this PC measured it (aidevgen --benchmark)
++inline bool card_tested(const card_fact & c) { return (c.backend == "CUDA" || c.backend == "Vulkan") && !c.shared_memory; }
++
+ // v1.2.5: one speed this PC measured itself. `aidevgen --benchmark` writes it (launcher-measured.cpp), the next
+ // plan reads it back. a record from another PC or another version is not loaded at all
+ struct measured_speed {
+@@ -144,6 +158,8 @@ struct measured_speed {
+     int         context   = DEFAULT_CONTEXT; // tokens of one chat
+     int         chats     = 1;
+     int         chat_bits = 16;
++    std::string library;                  // v1.2.7: card_fact::backend of the card that computed; "" = the processor, or a
++                                          // record of a tested card type (CUDA, Vulkan with its own memory), as before
+     double      tok_s      = 0;           // replies, words per second
+     double      read_tok_s = 0;           // reading a text in, tokens per second; 0 = not measured
+     // v1.2.5: how the measured setup ran. a setup that would run otherwise (--threads by hand, a card with
+@@ -187,7 +203,8 @@ struct pc_facts {
+ 
+     probe_state            card_probe = probe_state::not_run;
+     std::string            card_message;         // e.g. "Update the graphics driver ..." ; "" = nothing to say
+-    std::vector<card_fact> cards;                // every card found, integrated ones left out, best first
++    std::vector<card_fact> cards;                // every card found, best first. v1.2.7: built-in graphics and the cards of
++                                                 // the other libraries are in the list too (card_tested() is false for them)
+ 
+     bool        windows = true;
+ 
+@@ -243,6 +260,17 @@ const std::vector<profile_row> & profiles();  // quality order, exact first
+ const model_row *   find_model(const std::string & id_or_name);  // case ignored; nullptr = unknown
+ const profile_row * find_profile(const std::string & name);      // nullptr = unknown
+ 
++// v1.2.7: can the library of this card compute this model's experts on the card? "" = yes. else one plain sentence that
++// says why not ("Ternberry's weight format is computed by NVIDIA and AMD ROCm cards only."); the model then runs on the
++// processor. decided from the weight formats of the model file's experts (aidev-model-formats.inc, written from the file
++// headers) and the list of formats that each library's own documents name for experts. CUDA and Vulkan: always "",
++// as in v1.2.6. a model without a row of formats: "" for CUDA and Vulkan, a sentence for every other library
++std::string card_cannot_run(const card_fact & c, const model_row & m);
++// the --library value of a card library and back: "rocm" <-> "ROCm", "metal" <-> "Metal" ... ("" = unknown name)
++std::string library_option(const std::string & backend);     // "ROCm" -> "rocm"
++std::string library_of_option(const std::string & typed);    // "rocm", "ROCm", "ROCM" -> "ROCm"; "" = unknown
++const std::vector<std::string> & libraries();                // every name, in the order aidevgen prefers them
++
+ // MiB of experts that ONE word needs with this profile: experts_mib * experts / 256
+ int experts_per_word_mib(const model_row & m, const profile_row & p);
+ 
+@@ -310,6 +338,8 @@ struct user_choice {
+     std::string chat_store;           // v1.2.6: --chat-store: a folder, "off", or "" = the folder `chats` beside the
+                                       // model file
+     long long   chat_store_size_mb = 0; // v1.2.6: --chat-store-size in MiB; 0 = by the free space of the store's drive
++    std::string library;              // v1.2.7: --library NAME as card_fact::backend ("ROCm", "Metal" ...): only the cards of
++                                      // this library are planned; "" = aidevgen picks
+ };
+ 
+ //
+@@ -336,7 +366,7 @@ struct setup {
+ 
+     // placement (aidev-plan-place.cpp). each field is one engine setting; launcher-options.cpp turns them
+     // into llama-server's options (see setup_args there), nothing else may add engine options.
+-    std::string backend = "CPU";      // "CPU" | "CUDA" | "Vulkan"
++    std::string backend = "CPU";      // "CPU", or the card_fact::backend of the cards in `devices`
+     std::vector<std::string> devices; // "-dev" values, the main card first; empty = "-dev none"
+     bool        every_word_on_card  = false; // -ngl 99 (else -ngl 0), -fa on, -ub 1024
+     bool        guess_experts_on_card = false; // -ot blk\.40\.ffn_.*_exps=<main card> (CUDA only)
+@@ -423,6 +453,16 @@ struct setup {
+     std::string next;                 // what to type for a faster choice ("" = nothing better), e.g.
+                                       // "aidevgen --model kiwi", with "--context 64k" when that was asked for
+     int64_t     to_download = -1;     // bytes of the model file a start downloads first (download_left); -1 = not known
++
++    // v1.2.7: the other card libraries and shared memory
++    bool        untested_card = false; // a card computes and its type never ran with aidevgen (card_tested() is false):
++                                       // shown as "untested card type", never recommended by itself, no speed estimate
++                                       // (est_tok_s 0) until this PC measured this setup
++    bool        shared_card   = false; // the card's memory is the RAM: everything is on the card (where is gpu), never a split
++    bool        no_host       = false; // --no-host: on shared memory the processor's part must not take the card's memory
++    std::vector<std::pair<std::string, std::string>> engine_env; // settings the engine is started with, name and value
++                                       // (OpenVINO: GGML_OPENVINO_DEVICE); the launcher sets them for the start and the
++                                       // card check, and removes them again
+ };
+ 
+ // v1.2.6: tokens of one chat that the engine keeps in memory (its -c is this x chats): all of it, or M when it forgets
+diff --git a/ggml/src/ggml-cpu/arch-fallback.h b/ggml/src/ggml-cpu/arch-fallback.h
+index 439d8f5d..fc4f770f 100644
+--- a/ggml/src/ggml-cpu/arch-fallback.h
++++ b/ggml/src/ggml-cpu/arch-fallback.h
+@@ -82,6 +82,8 @@
+ // quants.c
+ #define ggml_vec_dot_f8_e4m3_f32_generic ggml_vec_dot_f8_e4m3_f32
+ #define ggml_vec_dot_ptq1_0_q8_0_generic ggml_vec_dot_ptq1_0_q8_0
++// aidevgen v1.2.7: the ternary type has its own routine only for x86; every other processor uses the plain C form
++#define ggml_vec_dot_ptq1_s_q8_0_generic ggml_vec_dot_ptq1_s_q8_0
+ // repack.cpp
+ #define ggml_quantize_mat_q8_K_4x4_generic ggml_quantize_mat_q8_K_4x4
+ #define ggml_quantize_mat_q8_K_4x8_generic ggml_quantize_mat_q8_K_4x8
+diff --git a/ggml/src/ggml-sycl/ggml-sycl.cpp b/ggml/src/ggml-sycl/ggml-sycl.cpp
+index e855b1a6..11aa0fab 100644
+--- a/ggml/src/ggml-sycl/ggml-sycl.cpp
++++ b/ggml/src/ggml-sycl/ggml-sycl.cpp
+@@ -215,6 +215,11 @@ static ggml_sycl_device_info ggml_sycl_init() {
+     } catch (sycl::exception const &exc) {
+         GGML_LOG_INFO("%s: no SYCL device available: %s\n", __func__, exc.what());
+         info.device_count = 0;
++    } catch (const std::exception & exc) {
++        // aidevgen v1.2.7: the device manager throws a plain runtime_error ("can not find preferred GPU platform")
++        // on a PC without a usable Intel card. uncaught, it stopped every program that loads this library
++        GGML_LOG_INFO("%s: no SYCL device available: %s\n", __func__, exc.what());
++        info.device_count = 0;
+     }
+     if (info.device_count == 0) {
+         GGML_LOG_ERROR("%s: failed to initialize: %s\n", GGML_SYCL_NAME, __func__);
+diff --git a/src/aidev-ramtier.cpp b/src/aidev-ramtier.cpp
+index f00ebe63..82f6fcb9 100644
+--- a/src/aidev-ramtier.cpp
++++ b/src/aidev-ramtier.cpp
+@@ -223,10 +223,13 @@ size_t free_ram_bytes() {
+         return (size_t) si.freeram * (size_t) si.mem_unit;
+     }
+     return 0;
+-#else
++#elif defined(_SC_AVPHYS_PAGES)
+     const long pages = sysconf(_SC_AVPHYS_PAGES);
+     const long page_size = sysconf(_SC_PAGESIZE);
+     return pages > 0 && page_size > 0 ? (size_t) pages * (size_t) page_size : 0;
++#else
++    // aidevgen v1.2.7: a system without that number (macOS, iOS): 0 = not known, which every caller allows
++    return 0;
+ #endif
+ }
+ 
+diff --git a/tools/CMakeLists.txt b/tools/CMakeLists.txt
+index 07d293d3..a519518b 100644
+--- a/tools/CMakeLists.txt
++++ b/tools/CMakeLists.txt
+@@ -46,8 +46,8 @@ else()
+         add_subdirectory(tuning)
+     endif()
+     add_subdirectory(results)
+-    if (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+-        # the consumer launcher (aidevgen); its OS glue covers Windows and Linux only
++    if (WIN32 OR CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|Android)$")
++        # the consumer launcher (aidevgen); its OS glue covers Windows, Linux, macOS (Darwin) and Android (Termux) only
+         add_subdirectory(aidevgen-launcher)
+     endif()
+ endif()
+diff --git a/tools/aidevgen-launcher/launcher-core.cpp b/tools/aidevgen-launcher/launcher-core.cpp
+index 60f47ea2..972a17ee 100644
+--- a/tools/aidevgen-launcher/launcher-core.cpp
++++ b/tools/aidevgen-launcher/launcher-core.cpp
+@@ -284,6 +284,8 @@ std::string server_impl_lib_name() {
+ #ifdef _WIN32
+     // llama-server.exe is a small stub on Windows; the engine code is in this DLL, next to it
+     return "llama-server-impl.dll";
++#elif defined(__APPLE__)
++    return "libllama-server-impl.dylib";
+ #else
+     return "libllama-server-impl.so";
+ #endif
+diff --git a/tools/aidevgen-launcher/launcher-main.cpp b/tools/aidevgen-launcher/launcher-main.cpp
+index 0a3e38e8..23b4c0d1 100644
+--- a/tools/aidevgen-launcher/launcher-main.cpp
++++ b/tools/aidevgen-launcher/launcher-main.cpp
+@@ -53,12 +53,21 @@
+ #    include <poll.h>
+ #    include <signal.h>
+ #    include <spawn.h>
++#    if defined(__APPLE__)
++#        include <mach-o/dyld.h> // _NSGetExecutablePath: the launcher's own path
++#        include <mach/mach.h>   // host_statistics64: the free memory
++#        include <sys/types.h>   // before sysctl.h, which needs its types
++#        include <sys/sysctl.h>  // sysctlbyname: memory and cores
++#    else
+ #    include <sys/prctl.h>
++#    endif
+ #    include <sys/file.h>
+ #    include <sys/socket.h>
+ #    include <sys/stat.h>
++#    if !defined(__APPLE__)
+ #    include <sys/sysinfo.h>
+ #    include <sys/sysmacros.h> // major()/minor(): the model-disk type check (st_dev -> /sys/dev/block/M:m)
++#    endif
+ #    include <sys/time.h>
+ #    include <sys/types.h>
+ #    include <sys/wait.h>
+@@ -68,6 +77,10 @@
+ #    include <fstream>
+ #    include <sstream>
+ extern char ** environ;
++#    if defined(__APPLE__)
++#        undef MSG_NOSIGNAL // only newer macOS versions know it; new_socket() sets SO_NOSIGPIPE, which does the same
++#        define MSG_NOSIGNAL 0
++#    endif
+ #endif
+ 
+ // plain ASCII only in user-facing text (constraints.md): these used to be U+2026/U+2014
+@@ -163,6 +176,13 @@ static FILE * open_for_write(const std::string & path) {
+ #ifdef _WIN32
+     // shared, so the log can be opened in Notepad while aidevgen runs; "N": not inherited by llama-server
+     return _wfsopen(to_wide(path).c_str(), L"wbN", _SH_DENYNO);
++#elif defined(__APPLE__)
++    // close-on-exec, so llama-server and the browser don't inherit it; not every macOS knows the "e" for it
++    FILE * f = fopen(path.c_str(), "wb");
++    if (f != nullptr) {
++        fcntl(fileno(f), F_SETFD, FD_CLOEXEC);
++    }
++    return f;
+ #else
+     // "e": close-on-exec, so llama-server and xdg-open don't inherit it
+     return fopen(path.c_str(), "wbe");
+@@ -444,6 +464,22 @@ static bool locate_self(std::string & exe, std::string & dir) {
+         buf.resize(buf.size() * 2);
+     }
+     const size_t sep = exe.find_last_of("\\/");
++#elif defined(__APPLE__)
++    std::vector<char> buf(PATH_MAX);
++    uint32_t          size = (uint32_t) buf.size();
++    if (_NSGetExecutablePath(buf.data(), &size) != 0) { // too small: `size` is now the length it needs
++        buf.resize(size);
++        if (_NSGetExecutablePath(buf.data(), &size) != 0) {
++            return false;
++        }
++    }
++    // the path as it was started: a link to the program leads to its real folder
++    char resolved[PATH_MAX];
++    if (::realpath(buf.data(), resolved) == nullptr) {
++        return false;
++    }
++    exe = resolved;
++    const size_t sep = exe.find_last_of('/');
+ #else
+     std::vector<char> buf(PATH_MAX);
+     const ssize_t n = readlink("/proc/self/exe", buf.data(), buf.size() - 1);
+@@ -573,6 +609,15 @@ static int count_bits(uint64_t v) {
+ #    include <dirent.h>
+ #    include <sys/statvfs.h>
+ 
++#    if defined(__APPLE__)
++// one of the system's numbers by name; 0 if this Mac does not have it. some are 4 bytes long, some 8: a Mac puts the
++// low bytes first, so both come out right
++static uint64_t mac_number(const char * name) {
++    uint64_t value = 0;
++    size_t   size  = sizeof(value);
++    return sysctlbyname(name, &value, &size, nullptr, 0) == 0 ? value : 0;
++}
++#    else
+ // a small system file as text; "" if it can't be opened
+ static std::string read_text_file(const std::string & path) {
+     std::ifstream     f(path);
+@@ -580,6 +625,7 @@ static std::string read_text_file(const std::string & path) {
+     text << f.rdbuf();
+     return text.str();
+ }
++#    endif
+ #endif
+ 
+ static void detect_ram_and_cores(hw_info & hw) {
+@@ -644,6 +690,20 @@ static void detect_ram_and_cores(hw_info & hw) {
+         hw.physical_cores = physical;
+         detect_perf_cores(perf_records, hw.perf_cores, hw.perf_core_mask);
+     }
++#elif defined(__APPLE__)
++    hw.ram_bytes      = mac_number("hw.memsize");
++    const int logical = (int) mac_number("hw.logicalcpu");
++    if (logical > 0) {
++        hw.logical_cores = logical;
++    }
++    hw.physical_cores = (int) mac_number("hw.physicalcpu");
++    hw.smt            = hw.physical_cores > 0 && hw.logical_cores > hw.physical_cores;
++    // fast and small cores: only Macs with an Apple processor name the two kinds. perf_core_mask stays empty, because
++    // macOS lets no program choose the cores it runs on: the plan then only sets how many threads read the prompt
++    const int fast = (int) mac_number("hw.perflevel0.physicalcpu");
++    if (fast > 0 && fast < hw.physical_cores) {
++        hw.perf_cores = fast;
++    }
+ #else
+     // MemTotal from /proc/meminfo; sysinfo() if that can't be read
+     if (!meminfo_bytes(read_text_file("/proc/meminfo"), "MemTotal", hw.ram_bytes)) {
+@@ -853,6 +913,18 @@ static disk_kind detect_model_disk(const model_drive &) {
+     if (::stat(dir.c_str(), &st) != 0) {
+         return disk_kind::unknown;
+     }
++#if defined(__APPLE__)
++    // no /sys here. every Mac with an Apple processor has an SSD inside, so a folder on the volume that holds the
++    // system's own data is on an SSD. any other volume can be a drive that was plugged in, and some Intel Macs have a
++    // spinning disk inside: unknown
++#    if defined(__arm64__)
++    struct stat inside = {};
++    if (::stat("/System/Volumes/Data", &inside) == 0 && inside.st_dev == st.st_dev) {
++        return disk_kind::ssd;
++    }
++#    endif
++    return disk_kind::unknown;
++#else
+     const std::string sys_path =
+         "/sys/dev/block/" + std::to_string(major(st.st_dev)) + ":" + std::to_string(minor(st.st_dev));
+     char resolved[PATH_MAX];
+@@ -872,6 +944,7 @@ static disk_kind detect_model_disk(const model_drive &) {
+     const std::string rotational = read_sysfs_line(device_dir + "/queue/rotational");
+     const std::string removable  = read_sysfs_line(device_dir + "/removable");
+     return disk_kind_from_sysfs(rotational, removable, device_dir);
++#endif
+ }
+ #endif
+ 
+@@ -960,10 +1033,20 @@ static bool spawn_child(const std::vector<std::string> & argv, const std::string
+     return true;
+ #else
+     int fds[2];
++#if defined(__APPLE__)
++    // no pipe2() here. children are started one after the other, so none can get the pipe of another
++    if (pipe(fds) != 0) {
++        err = std::string("pipe failed: ") + std::strerror(errno);
++        return false;
++    }
++    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
++    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
++#else
+     if (pipe2(fds, O_CLOEXEC) != 0) {
+         err = std::string("pipe2 failed: ") + std::strerror(errno);
+         return false;
+     }
++#endif
+     std::vector<char *> cargv;
+     for (const auto & a : argv) {
+         cargv.push_back(const_cast<char *>(a.c_str()));
+@@ -980,7 +1063,9 @@ static bool spawn_child(const std::vector<std::string> & argv, const std::string
+     }
+     if (pid == 0) {
+         // child: only async-signal-safe calls until exec
++#if !defined(__APPLE__) // macOS has no such signal: there an engine whose launcher was killed goes on until it is stopped
+         prctl(PR_SET_PDEATHSIG, SIGTERM); // die with the launcher, even if it is killed
++#endif
+         if (getppid() != parent) {
+             _exit(127);
+         }
+@@ -1374,6 +1459,18 @@ static uint64_t free_ram_bytes() {
+     MEMORYSTATUSEX ms = {};
+     ms.dwLength       = sizeof(ms);
+     return GlobalMemoryStatusEx(&ms) ? (uint64_t) ms.ullAvailPhys : 0;
++#elif defined(__APPLE__)
++    const mach_port_t      host  = mach_host_self();
++    vm_size_t              page  = 0;
++    vm_statistics64_data_t vm    = {};
++    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
++    if (host_page_size(host, &page) != KERN_SUCCESS ||
++        host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) != KERN_SUCCESS) {
++        return 0;
++    }
++    // the free pages include the ones read ahead on a guess, which are not counted here; the inactive ones can be given back
++    const uint64_t unused = vm.free_count > vm.speculative_count ? (uint64_t) vm.free_count - vm.speculative_count : 0;
++    return (unused + vm.inactive_count) * (uint64_t) page;
+ #else
+     uint64_t bytes = 0;
+     return meminfo_bytes(read_text_file("/proc/meminfo"), "MemAvailable", bytes) ? bytes : 0;
+@@ -1688,11 +1785,18 @@ static double drive_read_speed(const std::string & path) {
+         VirtualFree(buf, 0, MEM_RELEASE);
+     }
+     CloseHandle(h);
++#else
++#if defined(__APPLE__)
++    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+ #else
+     const int fd = open(path.c_str(), O_RDONLY | O_DIRECT | O_CLOEXEC);
++#endif
+     if (fd < 0) {
+         return 0;
+     }
++#if defined(__APPLE__)
++    fcntl(fd, F_NOCACHE, 1); // in place of O_DIRECT; what is in the file cache already still comes from there
++#endif
+     void *      buf = nullptr;
+     struct stat st  = {};
+     if (posix_memalign(&buf, 4096, piece) == 0 && fstat(fd, &st) == 0) {
+@@ -1795,7 +1899,17 @@ using socket_t = int;
+ static const socket_t BAD_SOCKET = -1;
+ static void close_socket(socket_t s) { close(s); }
+ static socket_t new_socket() {
++#if defined(__APPLE__)
++    const int s = socket(AF_INET, SOCK_STREAM, 0);
++    if (s >= 0) {
++        const int on = 1;
++        fcntl(s, F_SETFD, FD_CLOEXEC);
++        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)); // a closed connection is an error, not a signal
++    }
++    return s;
++#else
+     return socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
++#endif
+ }
+ #endif
+ 
+@@ -2006,11 +2120,19 @@ static bool open_browser(const std::string & url) {
+     posix_spawn_file_actions_addopen(&fa, STDIN_FILENO,  "/dev/null", O_RDONLY, 0);
+     posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+     posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
++#if defined(__APPLE__)
++    std::string prog = "open";
++#else
+     std::string prog = "xdg-open";
++#endif
+     std::string arg  = url;
+     char * const av[] = { &prog[0], &arg[0], nullptr };
+     pid_t pid = -1;
++#if defined(__APPLE__)
++    const int rc = posix_spawnp(&pid, "open", &fa, nullptr, av, environ);
++#else
+     const int rc = posix_spawnp(&pid, "xdg-open", &fa, nullptr, av, environ);
++#endif
+     posix_spawn_file_actions_destroy(&fa);
+     if (rc != 0) {
+         return false;
+@@ -2252,6 +2374,7 @@ static std::string file_sha256(const std::string & path) {
+ }
+ 
+ #ifndef _WIN32
++#if !defined(__APPLE__) // the Mac's Finder opens a terminal window by itself
+ // Linux, started from a file manager (no terminal): run again inside a terminal emulator so there is a
+ // window to read; without one, say so in the log and on the desktop, and never run unseen
+ static bool spawn_detached(const std::vector<std::string> & argv) {
+@@ -2329,6 +2452,7 @@ static int relaunch_in_terminal(const std::string & self_exe, const std::vector<
+     return 1;
+ }
+ #endif
++#endif
+ 
+ //
+ // main
+@@ -3023,6 +3147,14 @@ static bool enter_pressed() {
+         }
+     }
+     return false;
++#elif defined(__APPLE__)
++    // select(), not poll(): on macOS poll() does not work for every terminal
++    fd_set keys;
++    FD_ZERO(&keys);
++    FD_SET(STDIN_FILENO, &keys);
++    timeval no_wait = {};
++    char    buf[256];
++    return keys_are_ours() && select(STDIN_FILENO + 1, &keys, nullptr, nullptr, &no_wait) > 0 && read(STDIN_FILENO, buf, sizeof(buf)) > 0; // a line
+ #else
+     pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
+     char   buf[256];
+@@ -3567,6 +3699,7 @@ static int run(const cli_request & req, const std::vector<std::string> & args) {
+     }
+ 
+ #ifndef _WIN32
++#if !defined(__APPLE__)
+     // double-clicked in a file manager: no terminal to show anything in, so open one. an app that starts aidevgen
+     // has no terminal either, but it wants no window
+     if (!req.help && !g_json && !g_no_browser &&
+@@ -3574,6 +3707,7 @@ static int run(const cli_request & req, const std::vector<std::string> & args) {
+                                     [](const char * name) { return get_env(name); })) {
+         return relaunch_in_terminal(self_exe, args, bindir);
+     }
++#endif
+ #endif
+ 
+     setup_console();
