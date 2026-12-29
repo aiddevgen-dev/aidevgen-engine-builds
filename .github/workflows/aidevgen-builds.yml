@@ -135,7 +135,7 @@ jobs:
             || { head -n 20 "$RUNNER_TEMP/version.log"; echo "the version text is not in the program"; exit 1; }
           echo "self-check passed"
 
-      - name: Launcher check on a copy (its output is kept out of the log)
+      - name: Launcher check on a copy (only what it found on this machine is shown)
         id: launchercheck
         if: ${{ steps.launcher.outcome == 'success' }}
         continue-on-error: true
@@ -144,8 +144,13 @@ jobs:
           cp -R build/bin "$RUNNER_TEMP/try"
           cd "$RUNNER_TEMP/try"
           ./aidevgen --dothemath --json < /dev/null > "$RUNNER_TEMP/plan.log" 2>&1 \
-            || { echo "the launcher ended with an error"; exit 1; }
+            || { echo "the launcher ended with an error"; grep -v -E 'speed|per second|t/s' "$RUNNER_TEMP/plan.log" | tail -n 30; exit 1; }
+          python3 "$GITHUB_WORKSPACE/recipe/tools/show-plan.py" "$RUNNER_TEMP/plan.log"
           echo "launcher check passed"
+          echo "--- asked for the graphics (--where gpu), information only:"
+          ./aidevgen --dothemath --json --where gpu < /dev/null > "$RUNNER_TEMP/plan-gpu.log" 2>&1 && code=0 || code=$?
+          echo "the launcher ended with code $code"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/show-plan.py" "$RUNNER_TEMP/plan-gpu.log" asked || true
 
       - name: Pack
         run: |
@@ -311,7 +316,7 @@ jobs:
           "| windows-arm64-check | self-check: ${{ steps.check.outcome }} | launcher check: ${{ steps.launchercheck.outcome }} |" >> $env:GITHUB_STEP_SUMMARY
 
   # ------------------------------------------------------------------ Mac with Apple processors
-  # Engine and launcher. The launcher's Mac code is not in version 1.2.6: it is added from patches/ here.
+  # Engine and launcher. The launcher's Mac code is part of the source from version 1.2.7 on.
   macos-arm64:
     if: ${{ inputs.builds == 'all' || contains(format(' {0} ', inputs.builds), ' macos-arm64 ') }}
     runs-on: ${{ inputs.mac_machine }}
@@ -391,6 +396,10 @@ jobs:
             || { echo "the launcher ended with an error"; grep -v -E 'speed|per second|t/s' "$RUNNER_TEMP/plan.log" | tail -n 30; exit 1; }
           python3 "$GITHUB_WORKSPACE/recipe/tools/show-plan.py" "$RUNNER_TEMP/plan.log"
           echo "launcher check passed"
+          echo "--- asked for the graphics (--where gpu), information only:"
+          ./aidevgen --dothemath --json --where gpu < /dev/null > "$RUNNER_TEMP/plan-gpu.log" 2>&1 && code=0 || code=$?
+          echo "the launcher ended with code $code"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/show-plan.py" "$RUNNER_TEMP/plan-gpu.log" asked || true
 
       - name: On an Intel build machine the programs cannot be started (their kind is checked)
         id: kind
@@ -414,11 +423,16 @@ jobs:
           Needs macOS 13.3 or newer.
 
           In this folder: the engine (llama-server and the other engine programs) and the launcher (aidevgen).
-          The launcher's Mac code is new and was added when this package was made; it has never been used
-          with a real model on a real Mac. If the file NOT-STARTED.txt is in this folder, read it too.
+          The launcher's Mac code is new in this version; it has never been used with a real model on a
+          real Mac. If the file NOT-STARTED.txt is in this folder, read it too.
 
-          The launcher plans for the processor only in this version. To use the Mac's graphics (Metal),
-          start llama-server yourself and add -ngl 99:
+          The launcher picks the processor by itself. It lists the Mac's graphics (Metal) as an untested
+          card type, because this has not been tried on a real Mac, and uses them when asked:
+            ./aidevgen --where gpu          (or: ./aidevgen --library metal)
+            ./aidevgen --dothemath          shows every setup, the ones for the graphics last
+          The graphics share the memory with the processor, so the launcher puts the whole model on one of
+          the two, never a part on each. If the start on the graphics fails, it goes on with the processor.
+          Without the launcher:
             ./llama-server -m <model file> -ngl 99
 
           These programs are not signed with an Apple developer account. If macOS refuses to start them after
@@ -448,7 +462,7 @@ jobs:
           echo "| macos-arm64 | engine: ${{ steps.engine.outcome }} | launcher: ${{ steps.launcher.outcome }} | self-check: ${{ steps.check.outcome }} | launcher check: ${{ steps.launchercheck.outcome }} | Metal on virtual graphics: ${{ steps.metal.outcome }} | kind check on an Intel machine: ${{ steps.kind.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
 
   # ------------------------------------------------------------------ Mac with Intel processors
-  # Engine and launcher (its Mac code is added from patches/), processor only (no Metal). Needs a processor
+  # Engine and launcher, processor only (no Metal). Needs a processor
   # with AVX2, which every Intel Mac that can
   # run macOS 13.3 has.
   macos-x64:
@@ -518,6 +532,10 @@ jobs:
             || { echo "the launcher ended with an error"; grep -v -E 'speed|per second|t/s' "$RUNNER_TEMP/plan.log" | tail -n 30; exit 1; }
           python3 "$GITHUB_WORKSPACE/recipe/tools/show-plan.py" "$RUNNER_TEMP/plan.log"
           echo "launcher check passed"
+          echo "--- asked for the graphics (--where gpu), information only:"
+          ./aidevgen --dothemath --json --where gpu < /dev/null > "$RUNNER_TEMP/plan-gpu.log" 2>&1 && code=0 || code=$?
+          echo "the launcher ended with code $code"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/show-plan.py" "$RUNNER_TEMP/plan-gpu.log" asked || true
 
       - name: Pack
         run: |
@@ -526,10 +544,10 @@ jobs:
           Needs macOS 13.3 or newer.
 
           In this folder: the engine (llama-server and the other engine programs) and the launcher (aidevgen).
-          The launcher's Mac code is new and was added when this package was made; it has only been started
-          on a build machine, never with a real model on a real Mac.
+          The launcher's Mac code is new in this version; it has only been started on a build machine,
+          never with a real model on a real Mac.
 
-          The launcher plans for the processor only in this version.
+          This package has no Metal library, so the launcher plans for the processor only.
 
           These programs are not signed with an Apple developer account. If macOS refuses to start them after
           a download, this command in the Terminal takes the block off the folder (not tried by us):
@@ -648,8 +666,12 @@ jobs:
             echo "Built with AMD ROCm ${ROCM_VERSION} for the card chips: ${ROCM_TARGETS}"
             echo "The card library libggml-hip.so needs the ROCm run-time files of that version on your PC."
             echo ""
-            echo "The launcher (aidevgen) of this version chooses NVIDIA (CUDA) and Vulkan cards only."
-            echo "It does not choose the AMD card through this library. To use the card, start llama-server yourself:"
+            echo "The launcher (aidevgen) lists the AMD card through this library as an untested card type:"
+            echo "this has not been tried on a real card. It uses the card when asked:"
+            echo "  ./aidevgen --library rocm        (or ./aidevgen --where gpu on a PC with no other usable card)"
+            echo "  ./aidevgen --dothemath           shows every setup, the ones for this card last"
+            echo "If the start on the card fails, the launcher goes on with the processor."
+            echo "Without the launcher:"
             echo "  ./llama-server --list-devices"
             echo "  ./llama-server -m <model file> --device ROCm0 -ngl 99"
             echo ""
@@ -671,7 +693,7 @@ jobs:
             || { head -n 20 "$RUNNER_TEMP/version.log"; echo "the version text is not in the program"; exit 1; }
           echo "self-check passed"
 
-      - name: Launcher check on a copy (its output is kept out of the log)
+      - name: Launcher check on a copy (only what it found on this machine is shown)
         id: launchercheck
         continue-on-error: true
         timeout-minutes: 5
@@ -679,8 +701,13 @@ jobs:
           cp -R build/bin "$RUNNER_TEMP/try"
           cd "$RUNNER_TEMP/try"
           ./aidevgen --dothemath --json < /dev/null > "$RUNNER_TEMP/plan.log" 2>&1 \
-            || { echo "the launcher ended with an error"; exit 1; }
+            || { echo "the launcher ended with an error"; grep -v -E 'speed|per second|t/s' "$RUNNER_TEMP/plan.log" | tail -n 30; exit 1; }
+          python3 "$GITHUB_WORKSPACE/recipe/tools/show-plan.py" "$RUNNER_TEMP/plan.log"
           echo "launcher check passed"
+          echo "--- asked for the graphics (--where gpu), information only:"
+          ./aidevgen --dothemath --json --where gpu < /dev/null > "$RUNNER_TEMP/plan-gpu.log" 2>&1 && code=0 || code=$?
+          echo "the launcher ended with code $code"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/show-plan.py" "$RUNNER_TEMP/plan-gpu.log" asked || true
 
       - name: Pack
         run: |
@@ -820,8 +847,12 @@ jobs:
               python -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel]==$env:ROCM_VERSION"
             and the folder that "rocm-sdk path --bin" prints holds these files.
 
-          aidevgen.exe chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a card through this
-          library. To use it, start llama-server yourself:
+          aidevgen.exe lists the AMD card through this library as an untested card type: this has not been
+          tried on a real card. It uses the card when asked:
+            aidevgen.exe --library rocm       (or aidevgen.exe --where gpu on a PC with no other usable card)
+            aidevgen.exe --dothemath          shows every setup, the ones for this card last
+          If the start on the card fails, the launcher goes on with the processor.
+          Without the launcher:
             llama-server.exe --list-devices
             llama-server.exe -m <model file> --device ROCm0 -ngl 99
 
@@ -1147,8 +1178,13 @@ jobs:
           Needed on the computer: the Vulkan loader (libvulkan.so.1, on Ubuntu the package libvulkan1) and a
           Vulkan driver for the graphics chip.
 
-          aidevgen uses a separate graphics card by itself. It does not use built-in (integrated) graphics.
-          To use built-in graphics, start llama-server yourself:
+          aidevgen uses a separate graphics card by itself. Built-in (integrated) graphics share the memory
+          with the processor: the launcher lists them as an untested card type (not tried on a real device)
+          and uses them when asked, on a computer with no separate card:
+            ./aidevgen --where gpu          (or: ./aidevgen --library vulkan)
+          It then puts the whole model on the graphics or on the processor, never a part on each, and goes
+          on with the processor if the start on the graphics fails.
+          Without the launcher:
             ./llama-server --list-devices
             ./llama-server -m <model file> --device Vulkan0 -ngl 99
 
@@ -1280,8 +1316,13 @@ jobs:
           - the graphics driver of the PC (it provides vulkan-1.dll)
           - the Microsoft Visual C++ Redistributable for ARM64, if vcruntime140.dll is not in this folder
 
-          aidevgen.exe uses a separate graphics card by itself. It does not use built-in (integrated) graphics.
-          To use built-in graphics, start llama-server yourself:
+          aidevgen.exe uses a separate graphics card by itself. Built-in (integrated) graphics share the memory
+          with the processor: the launcher lists them as an untested card type (not tried on a real device)
+          and uses them when asked, on a PC with no separate card:
+            aidevgen.exe --where gpu          (or: aidevgen.exe --library vulkan)
+          It then puts the whole model on the graphics or on the processor, never a part on each, and goes
+          on with the processor if the start on the graphics fails.
+          Without the launcher:
             llama-server.exe --list-devices
             llama-server.exe -m <model file> --device Vulkan0 -ngl 99
 
@@ -1483,8 +1524,12 @@ jobs:
           Before starting a program from this folder, the processor part included, run:
             source /opt/intel/oneapi/setvars.sh
 
-          aidevgen chooses NVIDIA (CUDA) and Vulkan cards only. To use the Intel card, start llama-server
-          yourself:
+          aidevgen lists the Intel card through this library as an untested card type: this has not been
+          tried on a real card. It uses the card when asked:
+            ./aidevgen --library sycl         (or ./aidevgen --where gpu on a PC with no other usable card)
+            ./aidevgen --dothemath            shows every setup, the ones for this card last
+          If the start on the card fails, the launcher goes on with the processor.
+          Without the launcher:
             ./llama-server --list-devices
             ./llama-server -m <model file> --device SYCL0 -ngl 99
 
@@ -1615,8 +1660,12 @@ jobs:
             line in a command prompt makes the files findable before llama-server.exe is started:
               "C:\Program Files (x86)\Intel\oneAPI\setvars.bat"
 
-          aidevgen.exe chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a card through this
-          library. To use it, start llama-server yourself:
+          aidevgen.exe lists the Intel card through this library as an untested card type: this has not been
+          tried on a real card. It uses the card when asked:
+            aidevgen.exe --library sycl       (or aidevgen.exe --where gpu on a PC with no other usable card)
+            aidevgen.exe --dothemath          shows every setup, the ones for this card last
+          If the start on the card fails, the launcher goes on with the processor.
+          Without the launcher:
             llama-server.exe --list-devices
             llama-server.exe -m <model file> --device SYCL0 -ngl 99
 
@@ -1852,7 +1901,11 @@ jobs:
           Without them the programs still start and use the processor.
           For an Intel card or NPU the computer also needs the Intel card or NPU driver.
 
-          aidevgen chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a device through OpenVINO.
+          aidevgen does not pick a device through OpenVINO by itself. It uses an Intel card through
+          OpenVINO only when asked, as an untested card type (not tried on a real card):
+            ./aidevgen --library openvino
+          It then sets GGML_OPENVINO_DEVICE itself (a value set by hand is replaced), and goes on with the
+          processor if the start on the card fails.
           A llama-server you start yourself puts the model on OpenVINO's processor device unless
           GGML_OPENVINO_DEVICE says otherwise. For an Intel card:
             GGML_OPENVINO_DEVICE=GPU ./llama-server -m <model file> -ngl 99
@@ -1979,7 +2032,11 @@ jobs:
           If the list below names OpenCL.dll: that file comes with the graphics driver.
           For an Intel card or NPU the PC also needs the Intel graphics or NPU driver.
 
-          aidevgen.exe chooses NVIDIA (CUDA) and Vulkan cards only. It does not choose a device through OpenVINO.
+          aidevgen.exe does not pick a device through OpenVINO by itself. It uses an Intel card through
+          OpenVINO only when asked, as an untested card type (not tried on a real card):
+            aidevgen.exe --library openvino
+          It then sets GGML_OPENVINO_DEVICE itself (a value set by hand is replaced), and goes on with the
+          processor if the start on the card fails.
           For a llama-server you start yourself, OpenVINO uses the processor device unless
           GGML_OPENVINO_DEVICE says otherwise. List the devices, then name the OpenVINO one that says (selected):
             set GGML_OPENVINO_DEVICE=GPU

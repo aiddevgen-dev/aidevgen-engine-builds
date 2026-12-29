@@ -1,7 +1,8 @@
 # aidevgen engine: builds for more devices
 
-This repository holds one build recipe, two small files that go into every package it makes, and the
-launcher's code for Mac and Android (a patch on top of the release source).
+This repository holds one build recipe and two small files that go into every package it makes. While
+a version is being tried before its release, its source changes are here too, as one patch on top of
+the last release tag ([`patches/`](patches/)).
 The recipe takes the aidevgen engine source at a release tag and compiles it on GitHub's machines
 for devices that the two tested release packages (Windows x64 and Linux x64) do not cover.
 
@@ -52,17 +53,22 @@ Every package holds the engine and the launcher together; the iPhone library is 
 In the three Windows x64 rows the engine and the launcher are the released Windows x64 package of the
 same version, taken as it is without its NVIDIA files, with the card library added.
 
-## Limits of version 1.2.6 in these builds
+## Version 1.2.7 in these builds
 
-- Version 1.2.6 has launcher code for Windows and Linux only. For Mac and Android the missing code is in
-  [`patches/`](patches/) and is added when the package is made. It is new, and on a Mac the launcher
-  plans for the processor only.
-- The launcher (`aidevgen`) of version 1.2.6 picks NVIDIA (CUDA) and Vulkan cards. With an AMD ROCm,
-  Intel SYCL or OpenVINO library the card is used by starting `llama-server` yourself; each of those
-  packages has a text file that says how. The same holds for Metal and OpenCL: start `llama-server`
-  yourself and add `-ngl 99`.
-- On ARM processors, one routine for the ternary model type runs in its plain form, not the form
-  tuned for the processor. Replies are the same.
+This branch tries version 1.2.7 before its release: the source is the tag `v1.2.6` plus
+[`patches/v1.2.7.patch`](patches/v1.2.7.patch).
+
+- The launcher's code for Mac and Android is part of the source from version 1.2.7 on. It is new and
+  has not run on a real device.
+- By itself the launcher (`aidevgen`) picks NVIDIA (CUDA) cards, Vulkan cards with their own memory,
+  and the processor, as before. New: a card used through AMD ROCm, Intel SYCL, OpenVINO, OpenCL or
+  Metal, and built-in graphics that share the memory with the processor, are listed as an "untested
+  card type" and used when asked for: `aidevgen --library NAME` (`rocm`, `sycl`, `openvino`,
+  `opencl`, `metal`, `vulkan`), or `aidevgen --where gpu` on a PC with no other usable card. None of
+  this has been tried on a real device. If the start on such a card fails, the launcher goes on with
+  the processor. `llama-server` can also be started by hand; each package has a text file that says how.
+- The three Windows x64 card-library builds put the library around the released Windows x64 package
+  of the same version, so they can only be finished once that version is released.
 - The Linux packages are made on Ubuntu 24.04 and need a system of that age or newer.
 - `linux-s390x`, `linux-riscv64` and `linux-loongarch64` have no HTTPS, so they cannot download a model.
   Put the model file on the machine yourself and start `llama-server -m <model file>`.

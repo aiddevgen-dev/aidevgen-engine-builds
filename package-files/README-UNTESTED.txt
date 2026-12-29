@@ -21,11 +21,18 @@ How to start
       aidevgen                 picks a setup for this PC and shows it
       aidevgen --dothemath     shows every setup for this PC
       aidevgen --help          lists every option
-  The launcher chooses NVIDIA (CUDA) and Vulkan cards, and the processor. Other card libraries
-  (AMD ROCm, Intel SYCL, OpenVINO, OpenCL, Metal on a Mac) are used by starting llama-server
-  yourself, as described in docs/usage.md of the source and in the text file of the package:
+  By itself the launcher picks NVIDIA (CUDA) cards, Vulkan cards with their own memory, and the
+  processor. A card used through another library (AMD ROCm, Intel SYCL, OpenVINO, OpenCL, Metal on
+  a Mac) and built-in graphics that share the memory are listed as an "untested card type": none of
+  them has been tried on a real device. Such a card is used when you ask for it:
+      aidevgen --library NAME      NAME: rocm, sycl, openvino, opencl, metal, vulkan
+      aidevgen --where gpu         on a PC with no other usable card (not for OpenVINO)
+      aidevgen --help library      says more
+  If the start on such a card fails, the launcher goes on with the processor.
+  llama-server can also be started by hand, as described in docs/usage.md of the source and in the
+  text file of the package:
       https://github.com/aiddevgen-dev/aidevgen-engine
-  On Mac and Android the launcher's code is new in these builds and has not run on a real device.
+  On Mac and Android the launcher's code is new and has not run on a real device.
 
 What it needs on your PC
   - Linux: the OpenMP run-time library (libgomp1 on Debian and Ubuntu), and a system at
