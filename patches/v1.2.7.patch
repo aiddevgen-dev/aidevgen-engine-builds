@@ -3291,10 +3291,28 @@ index c1c5123f..94fd5161 100644
      return test_summary("test-aidevgen-launcher-options");
  }
 diff --git a/tests/test-aidevgen-launcher-ui.cpp b/tests/test-aidevgen-launcher-ui.cpp
-index f4d4bf83..a8749adc 100644
+index f4d4bf83..e53ccf79 100644
 --- a/tests/test-aidevgen-launcher-ui.cpp
 +++ b/tests/test-aidevgen-launcher-ui.cpp
-@@ -2226,6 +2226,392 @@ static void test_v126_ready() {
+@@ -491,6 +491,8 @@ static void test_help_pages() {
+               We measured no loss of quality.
+   exact:      with 4 or 8 its replies can differ from the model's own output.
+   Not NVIDIA: a graphics card of another make keeps 16.
++  Library:    a card used through AMD ROCm, Intel SYCL, Apple Metal, OpenCL or OpenVINO keeps 16
++              unless you type a value.
+   Example:    aidevgen --model kiwi --chat-bits 16
+ )");
+     // v1.2.6, V126_VULKAN_4BIT on: the one row that changes
+@@ -508,6 +510,8 @@ static void test_help_pages() {
+   exact:      with 4 or 8 its replies can differ from the model's own output.
+   Not NVIDIA: a graphics card of another make gets the same default. That was tested on one
+               NVIDIA card driven through Vulkan, not on an AMD or Intel card.
++  Library:    a card used through AMD ROCm, Intel SYCL, Apple Metal, OpenCL or OpenVINO keeps 16
++              unless you type a value.
+   Example:    aidevgen --model kiwi --chat-bits 16
+ )");
+     all_later_defaults_off();
+@@ -2226,6 +2230,392 @@ static void test_v126_ready() {
      CHECK(has(json_ready(s, 8133), "\"chat_store\":\"C:/caf\\u00e9\",\"chat_store_limit_gb\":0.5}"));
  }
  
@@ -3687,7 +3705,7 @@ index f4d4bf83..a8749adc 100644
  int main(int argc, char ** argv) {
      const pc_facts    pc   = pc_approved();
      const plan_result plan = aidev_plan::make_plan(pc, user_choice());
-@@ -2266,5 +2652,12 @@ int main(int argc, char ** argv) {
+@@ -2266,5 +2656,12 @@ int main(int argc, char ** argv) {
      test_v126_long_chats_on_screen();
      test_v126_places();
      test_v126_ready();
@@ -4997,7 +5015,7 @@ index 081b08f6..bc68282a 100644
  
  // v1.2.5: the one line said at a start where a typed --chat-bits does something else than elsewhere: with a profile
 diff --git a/tools/aidevgen-launcher/launcher-ui.cpp b/tools/aidevgen-launcher/launcher-ui.cpp
-index 2a85aa38..9cdd90a5 100644
+index 2a85aa38..e6b74c7d 100644
 --- a/tools/aidevgen-launcher/launcher-ui.cpp
 +++ b/tools/aidevgen-launcher/launcher-ui.cpp
 @@ -262,6 +262,15 @@ std::string card_name(const aidev_plan::card_fact & c) {
@@ -5192,7 +5210,14 @@ index 2a85aa38..9cdd90a5 100644
  
  // one layout for all pages: the option and what it does, its values, then the facts ("Left out:", "Example:")
  std::string help_page(const std::string & first, const std::vector<std::string> & values,
-@@ -749,6 +819,34 @@ std::string chat_bits_page() {
+@@ -745,10 +815,41 @@ std::string chat_bits_page() {
+               ? "a graphics card of another make gets the same default. That was tested on one\n"
+                 "NVIDIA card driven through Vulkan, not on an AMD or Intel card."
+               : "a graphics card of another make keeps 16." },
++        // v1.2.7: 4 and 8 bit were never run through these libraries (keeps_16_bit in aidev-plan-place.cpp)
++        { "Library:", "a card used through AMD ROCm, Intel SYCL, Apple Metal, OpenCL or OpenVINO keeps 16\n"
++                      "unless you type a value." },
+         { "Example:", "aidevgen --model kiwi --chat-bits 16" },
      });
  }
  
@@ -5227,7 +5252,7 @@ index 2a85aa38..9cdd90a5 100644
  std::string chats_page() {
      return help_page("--chats N     N chats at the same time", {
          "N     a whole number from 1 to " + std::to_string(aidev_plan::MAX_WORDS_PER_STEP),
-@@ -865,8 +963,9 @@ std::string json_page() {
+@@ -865,8 +966,9 @@ std::string json_page() {
  std::string help_help_page() {
      std::string pages; // the line of v1.2.5
      std::string later;
@@ -5238,7 +5263,7 @@ index 2a85aa38..9cdd90a5 100644
          line += (line.empty() ? "" : ", ") + std::string(TOPICS[i]);
      }
      return help_page("--help     shows all options", {
-@@ -874,6 +973,7 @@ std::string help_help_page() {
+@@ -874,6 +976,7 @@ std::string help_help_page() {
          "--help NAME     the page of one option",
      }, {
          { "Left out:", "aidevgen starts." },
@@ -5246,7 +5271,7 @@ index 2a85aa38..9cdd90a5 100644
          { "New pages:", later + "." },
          { "Pages:", pages + "." },
          { "Example:", "aidevgen --help model" },
-@@ -1092,6 +1192,9 @@ std::string help_topic_text(const std::string & topic) {
+@@ -1092,6 +1195,9 @@ std::string help_topic_text(const std::string & topic) {
      if (t == "self-measure") {
          return self_measure_page();
      }
@@ -5256,7 +5281,7 @@ index 2a85aa38..9cdd90a5 100644
      return "";
  }
  
-@@ -1126,11 +1229,17 @@ std::string facts_text(const pc_facts & pc) {
+@@ -1126,11 +1232,17 @@ std::string facts_text(const pc_facts & pc) {
      // an older card is not used through one part of aidevgen and is used through another: it has two entries
      // then, and is named once, by the one that works
      std::vector<aidev_plan::card_fact> cards;
@@ -5276,7 +5301,7 @@ index 2a85aa38..9cdd90a5 100644
          }
      }
  
-@@ -1144,7 +1253,7 @@ std::string facts_text(const pc_facts & pc) {
+@@ -1144,7 +1256,7 @@ std::string facts_text(const pc_facts & pc) {
              list += (i > 0 ? ", " : "") + card_name(c) + (note.empty() ? "" : " (" + note + ")");
          }
          facts.push_back(list);
@@ -5285,7 +5310,7 @@ index 2a85aa38..9cdd90a5 100644
          facts.push_back("no graphics card");
      }
  
-@@ -1153,12 +1262,16 @@ std::string facts_text(const pc_facts & pc) {
+@@ -1153,12 +1265,16 @@ std::string facts_text(const pc_facts & pc) {
          all += (i > 0 ? ", " : "") + facts[i];
      }
      std::string s = wrap(all, "Your PC: ", 9);
@@ -5302,7 +5327,7 @@ index 2a85aa38..9cdd90a5 100644
      for (const auto & c : cards) {
          if (!c.usable && !c.why_not.empty()) {
              s += "\n" + wrap(card_name(c) + " is not used: " + plain(c.why_not));
-@@ -1175,6 +1288,9 @@ std::string changed_place_text(const setup & s) {
+@@ -1175,6 +1291,9 @@ std::string changed_place_text(const setup & s) {
      if (!s.changed_where) {
          return "";
      }
@@ -5312,7 +5337,7 @@ index 2a85aa38..9cdd90a5 100644
      return on_card(s) ? model_name_of(s) + " needs more than the graphics card has free, so the PC's memory works behind it."
                        : "No graphics card can be used for this, so the processor does the work.";
  }
-@@ -1204,9 +1320,64 @@ std::string answer_text(const setup & s) {
+@@ -1204,9 +1323,64 @@ std::string answer_text(const setup & s) {
      return out;
  }
  
@@ -5378,7 +5403,7 @@ index 2a85aa38..9cdd90a5 100644
          const int chats = chats_started(s);
          speed = speed_words(s) + (chats > 1 ? " for all " + std::to_string(chats) + " chats together" : "") + " (estimate).";
          speed[0] = (char) std::toupper((unsigned char) speed[0]);
-@@ -1305,13 +1476,13 @@ std::string step_down_text(const setup & failed, const setup & next) {
+@@ -1305,13 +1479,13 @@ std::string step_down_text(const setup & failed, const setup & next) {
      if (next.profile != failed.profile) {
          s += ", profile " + next.profile;
      }
@@ -5394,7 +5419,7 @@ index 2a85aa38..9cdd90a5 100644
      std::string out = facts_text(pc) + "\n\n";
      if (plan.recommended < 0 || plan.recommended >= (int) plan.setups.size()) {
          return out + NOTHING + "Let aidevgen pick again with M, W, P or C.\n\n" + KEYS;
-@@ -1328,7 +1499,10 @@ std::string screen_text(const pc_facts & pc, const plan_result & plan) {
+@@ -1328,7 +1502,10 @@ std::string screen_text(const pc_facts & pc, const plan_result & plan) {
      if (s.ans != answer::full_speed) {
          out += "   " + answer_line(s) + "\n"; // not wrapped, so that its column stays
      }
@@ -5406,7 +5431,7 @@ index 2a85aa38..9cdd90a5 100644
      if (chats_started(s) > 1) {
          add(std::to_string(chats_started(s)) + " chats at the same time. The speed is for all of them together.");
      }
-@@ -1340,7 +1514,16 @@ std::string screen_text(const pc_facts & pc, const plan_result & plan) {
+@@ -1340,7 +1517,16 @@ std::string screen_text(const pc_facts & pc, const plan_result & plan) {
          out += "   " + store + "\n";
      }
      out += "   Same as typing:  " + short_command(pc, s) + "\n";
@@ -5424,7 +5449,7 @@ index 2a85aa38..9cdd90a5 100644
  }
  
  std::vector<int> table_order(const plan_result & plan) {
-@@ -1351,11 +1534,13 @@ std::vector<int> table_order(const plan_result & plan) {
+@@ -1351,11 +1537,13 @@ std::vector<int> table_order(const plan_result & plan) {
      }
      order.insert(order.end(), t.others.begin(), t.others.end());
      order.insert(order.end(), t.without_card.begin(), t.without_card.end());
@@ -5439,7 +5464,7 @@ index 2a85aa38..9cdd90a5 100644
      if (plan.setups.empty()) {
          return out + "\n" + NOTHING + "Start aidevgen with no options to let it pick.";
      }
-@@ -1404,6 +1589,9 @@ std::string math_text(const pc_facts & pc, const plan_result & plan, bool ask, b
+@@ -1404,6 +1592,9 @@ std::string math_text(const pc_facts & pc, const plan_result & plan, bool ask, b
              t += text.empty() ? "" : wrap(text, indent, indent.size()) + "\n";
          };
          note(speed_mark(s));
@@ -5449,7 +5474,7 @@ index 2a85aa38..9cdd90a5 100644
          if (own_chats && chats_started(s) > 1) {
              note(std::to_string(chats_started(s)) + " chats at the same time. The speed is for all of them together.");
          }
-@@ -1412,7 +1600,7 @@ std::string math_text(const pc_facts & pc, const plan_result & plan, bool ask, b
+@@ -1412,7 +1603,7 @@ std::string math_text(const pc_facts & pc, const plan_result & plan, bool ask, b
          if (s.ans != answer::full_speed) {
              t += indent + answer_line(s) + "\n";
          }
@@ -5458,7 +5483,7 @@ index 2a85aa38..9cdd90a5 100644
              note(changed_place_text(s));
          }
          note(gave_up_text(s));
-@@ -1477,7 +1665,10 @@ std::string math_text(const pc_facts & pc, const plan_result & plan, bool ask, b
+@@ -1477,7 +1668,10 @@ std::string math_text(const pc_facts & pc, const plan_result & plan, bool ask, b
              if (longest) {
                  row = pad(row, LONGEST_COLUMN) + longest_cell(s);
              }
@@ -5470,7 +5495,7 @@ index 2a85aa38..9cdd90a5 100644
          }
      };
  
-@@ -1491,6 +1682,10 @@ std::string math_text(const pc_facts & pc, const plan_result & plan, bool ask, b
+@@ -1491,6 +1685,10 @@ std::string math_text(const pc_facts & pc, const plan_result & plan, bool ask, b
          if (s.longest_chat > 0) {
              out += indent + "Longest chat: " + aidev_plan::context_text(s.longest_chat) + " (" + context_words(s.longest_chat) + ").\n";
          }
@@ -5481,7 +5506,7 @@ index 2a85aa38..9cdd90a5 100644
          out += notes(s);
          if (s.ans != answer::cannot_run) {
              out += indent + "To start it, type:  " + short_command(pc, s) + "\n";
-@@ -1503,12 +1698,19 @@ std::string math_text(const pc_facts & pc, const plan_result & plan, bool ask, b
+@@ -1503,12 +1701,19 @@ std::string math_text(const pc_facts & pc, const plan_result & plan, bool ask, b
      }
      if (!t.without_card.empty()) {
          // on a PC whose card is too small to help, the processor is not the slower one
