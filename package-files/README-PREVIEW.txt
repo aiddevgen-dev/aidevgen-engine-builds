@@ -1,8 +1,9 @@
-aidevgen engine: UNTESTED build
-===============================
+aidevgen engine: PREVIEW build
+==============================
 
 This package was compiled on a GitHub machine from the aidevgen engine source.
-It has NOT been run on the device it is made for.
+We do not own a device of this kind, so it has not yet been run on the device it is
+made for. You may be the first: please try it and tell us what happened (see below).
 
 What was checked
   - The source compiled without errors for this device family.
@@ -40,8 +41,8 @@ What it needs on your PC
   - A card library needs the card maker's run-time files of the matching version.
     A text file in the package names them where that applies.
 
-If you try it, please tell us what happened: that it works, or the message it prints,
-with the name of your device. Every report moves a build from "untested" to "tested".
+Please tell us what happened: that it works, or the message it prints, with the name
+of your device. Every report moves a build from "preview" to "tested".
   https://github.com/aiddevgen-dev/aidevgen-engine/issues
 
 Files

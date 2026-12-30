@@ -9,9 +9,17 @@ for devices that the two tested release packages (Windows x64 and Linux x64) do 
 - The engine, its guide and the tested releases: https://github.com/aiddevgen-dev/aidevgen-engine
 - The recipe: [`.github/workflows/aidevgen-builds.yml`](.github/workflows/aidevgen-builds.yml)
 
-## Read this first: everything made here is UNTESTED
+## Read this first: these are preview builds
 
-Every file this recipe makes has `UNTESTED` in its name. Three marks say how far a build got:
+Every file this recipe makes has `PREVIEW` in its name. A preview build was compiled on GitHub's machines
+and has not yet been run on a real device of its kind: we do not own these devices. If you do, please try
+the package for it and tell us what happened: https://github.com/aiddevgen-dev/aidevgen-engine/issues
+
+Until 2026-12-30 the word in the names was `UNTESTED`. The v1.2.7 packages on the engine's release page
+were made by the recipe as it was then and renamed afterwards: their content is unchanged, and the text
+file inside each is still called `README-UNTESTED.txt`. From the next build on it is `README-PREVIEW.txt`.
+
+Three marks say how far a build got:
 
 | Mark | Meaning |
 |---|---|

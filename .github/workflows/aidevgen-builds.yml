@@ -6,7 +6,7 @@
 # per job on a standard GitHub machine, runs a small self-check where that machine can run the result, and keeps the files
 # on the run's page for 7 days. It attaches nothing to a release and uses no secret.
 #
-# Every file made here has UNTESTED in its name. It was compiled, and at most started once on a GitHub machine
+# Every file made here has PREVIEW in its name. It was compiled, and at most started once on a GitHub machine
 # with a tiny model on the processor. No GitHub machine has a graphics card: card libraries are compiled and
 # listed, never run. Nothing here has run on the real device with a real model.
 #
@@ -155,10 +155,10 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
-          tar -czf "aidevgen-${VERSION}-linux-arm64-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-linux-arm64-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-arm64.txt
 
       - name: Keep the files
@@ -246,13 +246,13 @@ jobs:
 
       - name: Pack
         run: |
-          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt build\bin\Release\
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-PREVIEW.txt build\bin\Release\
           Copy-Item LICENSE, NOTICE build\bin\Release\
           Copy-Item licenses build\bin\Release\licenses -Recurse
           # the HTTPS library compiled into these programs: its licence text travels with them
           Copy-Item build\_deps\boringssl-src\LICENSE build\bin\Release\licenses\LICENSE-boringssl
           Get-ChildItem build\bin\Release | Format-Table Name, Length -AutoSize
-          $zip = "aidevgen-${env:VERSION}-windows-arm64-UNTESTED.zip"
+          $zip = "aidevgen-${env:VERSION}-windows-arm64-PREVIEW.zip"
           7z a -snl $zip .\build\bin\Release\*
           if ($LASTEXITCODE -ne 0) { throw "packing failed" }
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-arm64.txt
@@ -420,7 +420,7 @@ jobs:
       - name: Pack
         run: |
           cat > build/bin/MAC-NEEDS.txt <<EOF
-          aidevgen engine ${VERSION} for Mac (Apple processors, M1 and later). UNTESTED.
+          aidevgen engine ${VERSION} for Mac (Apple processors, M1 and later). PREVIEW build: not yet run on a real device of this kind.
           Needs macOS 13.3 or newer.
 
           In this folder: the engine (llama-server and the other engine programs) and the launcher (aidevgen).
@@ -440,12 +440,12 @@ jobs:
           a download, this command in the Terminal takes the block off the folder (not tried by us):
             xattr -dr com.apple.quarantine <this folder>
           EOF
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
           # the HTTPS library compiled into these programs: its licence text travels with them
           cp build/_deps/boringssl-src/LICENSE build/bin/licenses/LICENSE-boringssl
-          tar -czf "aidevgen-${VERSION}-macos-arm64-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-macos-arm64-PREVIEW.tar.gz" -C build/bin .
           shasum -a 256 aidevgen-*.tar.gz | tee SHA256-macos-arm64.txt
 
       - name: Keep the files
@@ -541,7 +541,7 @@ jobs:
       - name: Pack
         run: |
           cat > build/bin/MAC-NEEDS.txt <<EOF
-          aidevgen engine ${VERSION} for Mac (Intel processors). UNTESTED.
+          aidevgen engine ${VERSION} for Mac (Intel processors). PREVIEW build: not yet run on a real device of this kind.
           Needs macOS 13.3 or newer.
 
           In this folder: the engine (llama-server and the other engine programs) and the launcher (aidevgen).
@@ -554,12 +554,12 @@ jobs:
           a download, this command in the Terminal takes the block off the folder (not tried by us):
             xattr -dr com.apple.quarantine <this folder>
           EOF
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
           # the HTTPS library compiled into these programs: its licence text travels with them
           cp build/_deps/boringssl-src/LICENSE build/bin/licenses/LICENSE-boringssl
-          tar -czf "aidevgen-${VERSION}-macos-x64-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-macos-x64-PREVIEW.tar.gz" -C build/bin .
           shasum -a 256 aidevgen-*.tar.gz | tee SHA256-macos-x64.txt
 
       - name: Keep the files
@@ -712,10 +712,10 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
-          tar -czf "aidevgen-${VERSION}-linux-x64-rocm-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-linux-x64-rocm-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-x64-rocm.txt
 
       - name: Keep the files
@@ -834,7 +834,7 @@ jobs:
           # and says applications do not distribute it. The kit is needed on the PC anyway (rocblas, hipblas).
           Copy-Item LICENSE out
           @"
-          aidevgen engine $($env:VERSION): card library for AMD cards (ROCm $env:ROCM_VERSION), Windows x64. UNTESTED.
+          aidevgen engine $($env:VERSION): card library for AMD cards (ROCm $env:ROCM_VERSION), Windows x64. PREVIEW build: not yet run on a real device of this kind.
           Built for these card chips only: $env:ROCM_TARGETS
 
           In this zip: the Windows x64 package of this version as released (engine and launcher), without its
@@ -885,7 +885,7 @@ jobs:
           Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll, pkg\cudart64_12.dll -ErrorAction SilentlyContinue
           # its own file list names the files taken out above, and its NVIDIA notice has nothing left to speak of
           Remove-Item pkg\SHA256SUMS.txt, pkg\licenses\NOTICE-NVIDIA-CUDA.txt -ErrorAction SilentlyContinue
-          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt pkg\ -Force
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-PREVIEW.txt pkg\ -Force
           # processor check of the package on this machine before the card library goes in (tiny model)
           Invoke-WebRequest $env:TINY_MODEL_URL -OutFile tiny.gguf
           cmd /c ".\pkg\llama-bench.exe -m tiny.gguf -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > check.log 2>&1"
@@ -918,7 +918,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $zip = "aidevgen-$env:VERSION-windows-x64-rocm-UNTESTED.zip"
+          $zip = "aidevgen-$env:VERSION-windows-x64-rocm-PREVIEW.zip"
           if (Test-Path pkg\aidevgen-log.txt) { throw "a log of this build machine is in the package" }
           $maker = Get-ChildItem pkg -Recurse -File | Where-Object { $_.Name -match '^(amdhip|amd_comgr|rocm_|rocblas|hipblas|libhipblas|librocblas)' }
           if ($maker) { throw "a file of AMD's kit is in the package: $($maker.Name -join ' ')" }
@@ -1040,7 +1040,7 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -r licenses build/bin/licenses
           cat > build/bin/licenses/NOTICE-NVIDIA-CUDA.txt <<EOF
@@ -1053,7 +1053,7 @@ jobs:
           NVIDIA is not the distributor of the aidevgen engine and is not responsible for it.
           EOF
           cat > build/bin/NEEDS-CUDA.txt <<EOF
-          aidevgen engine ${VERSION} for Linux on ARM with an NVIDIA card. UNTESTED.
+          aidevgen engine ${VERSION} for Linux on ARM with an NVIDIA card. PREVIEW build: not yet run on a real device of this kind.
           Built on Ubuntu 24.04 with CUDA 13.5. Older Linux systems may not start these programs.
 
           Needed on the computer: an NVIDIA driver new enough for CUDA 13.5 (it provides libcuda.so.1).
@@ -1062,7 +1062,7 @@ jobs:
           Files that the card library asks for:
           EOF
           objdump -p build/bin/libggml-cuda.so | grep NEEDED >> build/bin/NEEDS-CUDA.txt
-          tar -czf "aidevgen-${VERSION}-linux-arm64-cuda-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-linux-arm64-cuda-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-arm64-cuda.txt
 
       - name: Keep the files
@@ -1169,11 +1169,11 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -r licenses build/bin/licenses
           cat > build/bin/NEEDS-VULKAN.txt <<EOF
-          aidevgen engine ${VERSION} for Linux on ARM with Vulkan. UNTESTED.
+          aidevgen engine ${VERSION} for Linux on ARM with Vulkan. PREVIEW build: not yet run on a real device of this kind.
           Built on Ubuntu 24.04. Older Linux systems may not start these programs.
 
           Needed on the computer: the Vulkan loader (libvulkan.so.1, on Ubuntu the package libvulkan1) and a
@@ -1192,7 +1192,7 @@ jobs:
           Files that the card library asks for:
           EOF
           objdump -p build/bin/libggml-vulkan.so | grep NEEDED >> build/bin/NEEDS-VULKAN.txt
-          tar -czf "aidevgen-${VERSION}-linux-arm64-vulkan-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-linux-arm64-vulkan-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-arm64-vulkan.txt
 
       - name: Keep the files
@@ -1307,11 +1307,11 @@ jobs:
       - name: Pack
         run: |
           $ErrorActionPreference = "Stop"
-          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt build\bin\Release\
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-PREVIEW.txt build\bin\Release\
           Copy-Item LICENSE, NOTICE build\bin\Release\
           Copy-Item -Recurse licenses build\bin\Release\licenses
           @"
-          aidevgen engine $env:VERSION for Windows on ARM with Vulkan. UNTESTED.
+          aidevgen engine $env:VERSION for Windows on ARM with Vulkan. PREVIEW build: not yet run on a real device of this kind.
 
           Needed on the PC:
           - the graphics driver of the PC (it provides vulkan-1.dll)
@@ -1330,7 +1330,7 @@ jobs:
           Files that ggml-vulkan.dll asks for:
           "@ | Set-Content build\bin\Release\NEEDS-VULKAN.txt
           Get-Content imports.txt | Where-Object { $_ -match '\.dll\s*$' } | Add-Content build\bin\Release\NEEDS-VULKAN.txt
-          $zip = "aidevgen-$env:VERSION-windows-arm64-vulkan-UNTESTED.zip"
+          $zip = "aidevgen-$env:VERSION-windows-arm64-vulkan-PREVIEW.zip"
           7z a -snl $zip .\build\bin\Release\*
           if ($LASTEXITCODE -ne 0) { throw "packing failed" }
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Tee-Object SHA256-windows-arm64-vulkan.txt
@@ -1510,11 +1510,11 @@ jobs:
       # This step does not load the oneAPI settings, so "not found" shows what the computer has to provide.
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -r licenses build/bin/licenses
           cat > build/bin/NEEDS-SYCL.txt <<EOF
-          aidevgen engine ${VERSION} for Linux x64 with an Intel card (SYCL). UNTESTED.
+          aidevgen engine ${VERSION} for Linux x64 with an Intel card (SYCL). PREVIEW build: not yet run on a real device of this kind.
           Built on Ubuntu 24.04 with Intel oneAPI 2026.2 and oneDNN 2026.1. Older Linux systems may not start
           these programs.
 
@@ -1541,7 +1541,7 @@ jobs:
           Files that are not found before setvars.sh is run:
           EOF
           ( cd build/bin && ldd ./llama-server ./libggml-base.so ./libggml-sycl.so ./libggml-cpu-*.so ) | grep "not found" | awk '{print $1}' | sort -u >> build/bin/NEEDS-SYCL.txt || true
-          tar -czf "aidevgen-${VERSION}-linux-x64-sycl-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-linux-x64-sycl-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-x64-sycl.txt
 
       - name: Keep the files
@@ -1647,7 +1647,7 @@ jobs:
           # that may be passed on, and the SYCL run-time files come with terms this package does not carry.
           cp LICENSE out/
           cat > out/NEEDS-SYCL.txt <<EOF
-          aidevgen engine ${VERSION}: card library for Intel cards (SYCL), Windows x64. UNTESTED.
+          aidevgen engine ${VERSION}: card library for Intel cards (SYCL), Windows x64. PREVIEW build: not yet run on a real device of this kind.
 
           In this zip: the Windows x64 package of this version as released (engine and launcher), without its
           NVIDIA files, and this card library added to it.
@@ -1702,7 +1702,7 @@ jobs:
           Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll, pkg\cudart64_12.dll -ErrorAction SilentlyContinue
           # its own file list names the files taken out above, and its NVIDIA notice has nothing left to speak of
           Remove-Item pkg\SHA256SUMS.txt, pkg\licenses\NOTICE-NVIDIA-CUDA.txt -ErrorAction SilentlyContinue
-          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt pkg\ -Force
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-PREVIEW.txt pkg\ -Force
           # processor check of the package on this machine before the card library goes in (tiny model)
           Invoke-WebRequest $env:TINY_MODEL_URL -OutFile tiny.gguf
           cmd /c ".\pkg\llama-bench.exe -m tiny.gguf -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > check.log 2>&1"
@@ -1738,7 +1738,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $zip = "aidevgen-$env:VERSION-windows-x64-sycl-UNTESTED.zip"
+          $zip = "aidevgen-$env:VERSION-windows-x64-sycl-PREVIEW.zip"
           if (Test-Path pkg\aidevgen-log.txt) { throw "a log of this build machine is in the package" }
           $maker = Get-ChildItem pkg -Recurse -File | Where-Object { $_.Name -match '^(sycl|mkl_|ur_|svml_|libmmd|libiomp5|dnnl|tbb|tcm|libhwloc|umf|libimalloc|ze_loader)' }
           if ($maker) { throw "a file of Intel's kit is in the package: $($maker.Name -join ' ')" }
@@ -1886,11 +1886,11 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -r licenses build/bin/licenses
           cat > build/bin/NEEDS-OPENVINO.txt <<EOF
-          aidevgen engine ${VERSION} for Linux x64 with OpenVINO ${OPENVINO_VERSION_MAJOR}. UNTESTED.
+          aidevgen engine ${VERSION} for Linux x64 with OpenVINO ${OPENVINO_VERSION_MAJOR}. PREVIEW build: not yet run on a real device of this kind.
           Built on Ubuntu 24.04. Older Linux systems may not start these programs.
 
           Needed on the computer: Intel's OpenVINO ${OPENVINO_VERSION_MAJOR} run-time files. They are NOT in this package.
@@ -1914,7 +1914,7 @@ jobs:
           if ls build/bin | grep -E '^(libopenvino|libtbb|libhwloc|libOpenCL|cache\.json|openvino-licensing)'; then
             echo "a file of Intel's kit is in the package"; exit 1
           fi
-          tar -czf "aidevgen-${VERSION}-linux-x64-openvino-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-linux-x64-openvino-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-x64-openvino.txt
 
       - name: Keep the files
@@ -2020,7 +2020,7 @@ jobs:
           # No OpenVINO file goes into the package (Intel's own licence covers the kit's run-time files).
           Copy-Item LICENSE out
           @"
-          aidevgen engine $($env:VERSION): OpenVINO $env:OPENVINO_VERSION_MAJOR library, Windows x64. UNTESTED.
+          aidevgen engine $($env:VERSION): OpenVINO $env:OPENVINO_VERSION_MAJOR library, Windows x64. PREVIEW build: not yet run on a real device of this kind.
 
           In this zip: the Windows x64 package of this version as released (engine and launcher), without its
           NVIDIA files, and this card library added to it.
@@ -2072,7 +2072,7 @@ jobs:
           Remove-Item pkg\ggml-cuda.dll, pkg\cublas64_12.dll, pkg\cublasLt64_12.dll, pkg\cudart64_12.dll -ErrorAction SilentlyContinue
           # its own file list names the files taken out above, and its NVIDIA notice has nothing left to speak of
           Remove-Item pkg\SHA256SUMS.txt, pkg\licenses\NOTICE-NVIDIA-CUDA.txt -ErrorAction SilentlyContinue
-          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt pkg\ -Force
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-PREVIEW.txt pkg\ -Force
           # processor check of the package on this machine before the card library goes in (tiny model)
           Invoke-WebRequest $env:TINY_MODEL_URL -OutFile tiny.gguf
           cmd /c ".\pkg\llama-bench.exe -m tiny.gguf -p 32 -n 32 -r 1 -t 2 -ngl 0 -dev none > check.log 2>&1"
@@ -2108,7 +2108,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $zip = "aidevgen-$env:VERSION-windows-x64-openvino-UNTESTED.zip"
+          $zip = "aidevgen-$env:VERSION-windows-x64-openvino-PREVIEW.zip"
           if (Test-Path pkg\aidevgen-log.txt) { throw "a log of this build machine is in the package" }
           $maker = Get-ChildItem pkg -Recurse -File | Where-Object { $_.Name -match '^(openvino|tbb|OpenCL\.dll|cache\.json)' }
           if ($maker) { throw "a file of Intel's kit is in the package: $($maker.Name -join ' ')" }
@@ -2232,12 +2232,12 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
           # the HTTPS library compiled into these programs: its licence text travels with them
           cp build/_deps/boringssl-src/LICENSE build/bin/licenses/LICENSE-boringssl
-          tar -czf "aidevgen-${VERSION}-android-arm64-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-android-arm64-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-android-arm64.txt
 
       - name: Keep the files
@@ -2330,12 +2330,12 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
           # the HTTPS library compiled into these programs: its licence text travels with them
           cp build/_deps/boringssl-src/LICENSE build/bin/licenses/LICENSE-boringssl
-          tar -czf "aidevgen-${VERSION}-android-arm64-opencl-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-android-arm64-opencl-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-android-arm64-opencl.txt
 
       - name: Keep the files
@@ -2428,12 +2428,12 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
           # the HTTPS library compiled into these programs: its licence text travels with them
           cp build/_deps/boringssl-src/LICENSE build/bin/licenses/LICENSE-boringssl
-          tar -czf "aidevgen-${VERSION}-linux-arm64-opencl-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-linux-arm64-opencl-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-arm64-opencl.txt
 
       - name: Keep the files
@@ -2555,12 +2555,12 @@ jobs:
 
       - name: Pack
         run: |
-          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-UNTESTED.txt build\bin\Release\
+          Copy-Item recipe\package-files\draft_vocab_65536.txt, recipe\package-files\README-PREVIEW.txt build\bin\Release\
           Copy-Item LICENSE, NOTICE build\bin\Release\
           Copy-Item -Recurse licenses build\bin\Release\licenses
           # the HTTPS library compiled into these programs: its licence text travels with them
           Copy-Item build\_deps\boringssl-src\LICENSE build\bin\Release\licenses\LICENSE-boringssl
-          $zip = "aidevgen-$env:VERSION-windows-arm64-opencl-UNTESTED.zip"
+          $zip = "aidevgen-$env:VERSION-windows-arm64-opencl-PREVIEW.zip"
           7z a -snl $zip .\build\bin\Release\*
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$hash  $zip" | Tee-Object SHA256-windows-arm64-opencl.txt
@@ -2651,10 +2651,10 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
-          tar -czf "aidevgen-${VERSION}-linux-s390x-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-linux-s390x-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-s390x.txt
 
       - name: Keep the files
@@ -2754,10 +2754,10 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
-          tar -czf "aidevgen-${VERSION}-linux-ppc64le-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-linux-ppc64le-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-ppc64le.txt
 
       - name: Keep the files
@@ -2858,10 +2858,10 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
-          tar -czf "aidevgen-${VERSION}-linux-riscv64-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-linux-riscv64-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-riscv64.txt
 
       - name: Keep the files
@@ -2962,10 +2962,10 @@ jobs:
 
       - name: Pack
         run: |
-          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-UNTESTED.txt build/bin/
+          cp recipe/package-files/draft_vocab_65536.txt recipe/package-files/README-PREVIEW.txt build/bin/
           cp LICENSE NOTICE build/bin/
           cp -R licenses build/bin/licenses
-          tar -czf "aidevgen-${VERSION}-linux-loongarch64-UNTESTED.tar.gz" -C build/bin .
+          tar -czf "aidevgen-${VERSION}-linux-loongarch64-PREVIEW.tar.gz" -C build/bin .
           sha256sum aidevgen-*.tar.gz | tee SHA256-linux-loongarch64.txt
 
       - name: Keep the files
@@ -3043,14 +3043,14 @@ jobs:
         run: |
           {
             echo "aidevgen engine ${VERSION}: library for iPhone and iPad (llama.xcframework)."
-            echo "UNTESTED: it was compiled only and never run on a phone or tablet."
+            echo "PREVIEW build: it was compiled only and not yet run on a phone or tablet."
             echo "Library only: no app, no server, no command line programs, no model."
             echo "Needs: iOS or iPadOS 16.4 or newer on a 64-bit ARM device, and Xcode to put it into an app"
             echo "(add the framework to the app and choose Embed and Sign). The simulator is not included."
           } > build-apple/NEEDS.txt
           cp LICENSE NOTICE build-apple/
           cp -R licenses build-apple/licenses
-          (cd build-apple && zip -r -y -q "../aidevgen-${VERSION}-ios-xcframework-LIBRARY-ONLY-UNTESTED.zip" llama.xcframework NEEDS.txt LICENSE NOTICE licenses)
+          (cd build-apple && zip -r -y -q "../aidevgen-${VERSION}-ios-xcframework-LIBRARY-ONLY-PREVIEW.zip" llama.xcframework NEEDS.txt LICENSE NOTICE licenses)
           shasum -a 256 aidevgen-*.zip | tee SHA256-ios-xcframework.txt
 
       - name: Keep the files
@@ -3111,5 +3111,5 @@ jobs:
               o = needs[name].get("outputs") or {}
               print("| %s | %s | %s | %s | %s |" % (name, needs[name]["result"], o.get("engine", ""), o.get("launcher", ""), o.get("check", "")))
           print("")
-          print("Every file of this run is UNTESTED: compiled, and at most started once on a GitHub machine with a tiny model.")
+          print("Every file of this run is a PREVIEW build: compiled, and at most started once on a GitHub machine with a tiny model.")
           EOF
